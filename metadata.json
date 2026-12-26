@@ -1,0 +1,6 @@
+{
+  "name": "Vindobona to Vienna — 3D Historical Atlas",
+  "description": "Explore 2,000 years of Vienna in interactive 3D, from Roman Vindobona and Marcus Aurelius through Gumpendorf, Penzing, Schönbrunn Palace, and modern Wien.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
