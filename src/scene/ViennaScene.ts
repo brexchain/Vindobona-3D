@@ -3,7 +3,13 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EraId, LANDMARKS } from '../data/historyData';
 import { getEraById, isEraAtLeast } from '../utils/historyRules';
-import { computeCameraHeadingDeg, computeCameraTiltDeg } from '../utils/dioramaGeoSync';
+import {
+  computeCameraHeadingDeg,
+  computeCameraPositionFromOrbit,
+  computeCameraTiltDeg,
+  normalizeHeadingDeg,
+  shortestAngleDeltaDeg,
+} from '../utils/dioramaGeoSync';
 import {
   buildGroundY,
   danubeMainZ,
@@ -162,6 +168,10 @@ export class ViennaScene {
   private camTransitionActive = false;
   private camGoalPos = new THREE.Vector3();
   private camGoalTarget = new THREE.Vector3();
+  private orbitTweenActive = false;
+  private orbitGoalHeading = 0;
+  private orbitGoalTilt = 40;
+  private orbitGoalDist = 44;
 
   // Bound handlers
   private handleResizeBound: () => void;
@@ -180,6 +190,7 @@ export class ViennaScene {
     this.handleResizeBound = this.handleResize.bind(this);
     this.handleControlStartBound = () => {
       this.camTransitionActive = false;
+      this.orbitTweenActive = false;
     };
     this.handleContextLostBound = (e: Event) => {
       e.preventDefault();
@@ -231,18 +242,21 @@ export class ViennaScene {
     this.scene.environmentIntensity = 0.36;
     pmrem.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.5, 420);
+    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.5, 1400);
     this.camera.position.set(4.5, 34, 18);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.07;
+    this.controls.dampingFactor = 0.08;
     this.controls.maxPolarAngle = Math.PI * 0.46;
-    this.controls.minPolarAngle = 0.22;
-    this.controls.minAzimuthAngle = 0;
-    this.controls.maxAzimuthAngle = 0;
-    this.controls.minDistance = 14;
-    this.controls.maxDistance = 155;
+    this.controls.minPolarAngle = 0.14;
+    this.controls.minAzimuthAngle = -Infinity;
+    this.controls.maxAzimuthAngle = Infinity;
+    this.controls.minDistance = 10;
+    this.controls.maxDistance = 520;
+    this.controls.zoomSpeed = 1.25;
+    this.controls.rotateSpeed = 0.85;
+    this.controls.panSpeed = 1.05;
     this.controls.target.set(4.5, 1.2, -1);
     this.controls.addEventListener('start', this.handleControlStartBound);
     this.controls.update();
@@ -1020,19 +1034,14 @@ export class ViennaScene {
     }
   }
 
-  /** Lock horizontal azimuth to True North (000° N) when the underlying map tiles are North-Up only. */
-  public setAzimuthLocked(locked: boolean): void {
-    if (locked) {
-      this.controls.minAzimuthAngle = 0;
-      this.controls.maxAzimuthAngle = 0;
-      this.snapToNorth();
-    } else {
-      this.controls.minAzimuthAngle = -Infinity;
-      this.controls.maxAzimuthAngle = Infinity;
-    }
+  /** Full 360° horizontal orbiting is always unlocked so both maps can rotate together. */
+  public setAzimuthLocked(_locked: boolean): void {
+    this.controls.minAzimuthAngle = -Infinity;
+    this.controls.maxAzimuthAngle = Infinity;
   }
 
   public focusCamera(position: [number, number, number], target: [number, number, number], instant = false): void {
+    this.orbitTweenActive = false;
     this.camGoalPos.set(...position);
     this.camGoalTarget.set(...target);
     if (instant) {
@@ -1046,23 +1055,123 @@ export class ViennaScene {
     }
   }
 
-  /** Smoothly rotates the camera horizontally back to True North-Up (000° N) around the active focus target. */
-  public snapToNorth(): void {
+  private getCurrentOrbit(): { heading: number; tilt: number; distance: number } {
     const tx = this.controls.target.x;
     const ty = this.controls.target.y;
     const tz = this.controls.target.z;
-    const horizDist = Math.max(8, Math.hypot(this.camera.position.x - tx, this.camera.position.z - tz));
-    this.camGoalPos.set(tx, this.camera.position.y, tz + horizDist);
-    this.camGoalTarget.set(tx, ty, tz);
-    if (this.isSoftwareGl) {
-      this.camera.position.copy(this.camGoalPos);
-      this.controls.target.copy(this.camGoalTarget);
+    const cx = this.camera.position.x;
+    const cy = this.camera.position.y;
+    const cz = this.camera.position.z;
+    const distance = Math.max(10, Math.min(520, this.camera.position.distanceTo(this.controls.target)));
+    const heading = computeCameraHeadingDeg(cx, cz, tx, tz);
+    const horizDist = Math.hypot(cx - tx, cz - tz);
+    const tilt = computeCameraTiltDeg(cy, ty, horizDist);
+    return { heading, tilt, distance };
+  }
+
+  /** Turns the 3D camera around the current focus target to any compass bearing [0, 360). */
+  public setHeading(headingDeg: number, instant = false): void {
+    const normalized = normalizeHeadingDeg(headingDeg);
+    const current = this.getCurrentOrbit();
+    const targetHeading = normalized;
+    const targetTilt = this.orbitTweenActive ? this.orbitGoalTilt : current.tilt;
+    const targetDist = this.orbitTweenActive ? this.orbitGoalDist : current.distance;
+
+    if (instant || this.isSoftwareGl) {
+      const [nx, ny, nz] = computeCameraPositionFromOrbit(
+        this.controls.target.x,
+        this.controls.target.y,
+        this.controls.target.z,
+        targetDist,
+        targetHeading,
+        targetTilt,
+      );
+      this.camera.position.set(nx, ny, nz);
       this.camTransitionActive = false;
+      this.orbitTweenActive = false;
       this.controls.update();
       this.emitCameraSync(true);
-    } else {
-      this.camTransitionActive = true;
+      return;
     }
+
+    this.camTransitionActive = false;
+    this.orbitGoalHeading = targetHeading;
+    this.orbitGoalTilt = targetTilt;
+    this.orbitGoalDist = targetDist;
+    this.orbitTweenActive = true;
+  }
+
+  public rotateHeadingBy(deltaDeg: number, instant = false): void {
+    const base = this.orbitTweenActive ? this.orbitGoalHeading : this.getCurrentOrbit().heading;
+    this.setHeading(base + deltaDeg, instant);
+  }
+
+  /** Smoothly adjusts camera tilt in degrees [10, 80] around the active focus target. */
+  public setTilt(tiltDeg: number, instant = false): void {
+    const clampedTilt = Math.max(10, Math.min(80, tiltDeg));
+    const current = this.getCurrentOrbit();
+    const targetHeading = this.orbitTweenActive ? this.orbitGoalHeading : current.heading;
+    const targetDist = this.orbitTweenActive ? this.orbitGoalDist : current.distance;
+
+    if (instant || this.isSoftwareGl) {
+      const [nx, ny, nz] = computeCameraPositionFromOrbit(
+        this.controls.target.x,
+        this.controls.target.y,
+        this.controls.target.z,
+        targetDist,
+        targetHeading,
+        clampedTilt,
+      );
+      this.camera.position.set(nx, ny, nz);
+      this.camTransitionActive = false;
+      this.orbitTweenActive = false;
+      this.controls.update();
+      this.emitCameraSync(true);
+      return;
+    }
+
+    this.camTransitionActive = false;
+    this.orbitGoalHeading = targetHeading;
+    this.orbitGoalTilt = clampedTilt;
+    this.orbitGoalDist = targetDist;
+    this.orbitTweenActive = true;
+  }
+
+  /** Smoothly zooms in (factor < 1) or out (factor > 1) up to the full Vienna basin overview. */
+  public zoomByFactor(factor: number, instant = false): void {
+    const current = this.getCurrentOrbit();
+    const baseDist = this.orbitTweenActive ? this.orbitGoalDist : current.distance;
+    const targetDist = Math.max(10, Math.min(520, baseDist * factor));
+    const targetHeading = this.orbitTweenActive ? this.orbitGoalHeading : current.heading;
+    const targetTilt = this.orbitTweenActive ? this.orbitGoalTilt : current.tilt;
+
+    if (instant || this.isSoftwareGl) {
+      const [nx, ny, nz] = computeCameraPositionFromOrbit(
+        this.controls.target.x,
+        this.controls.target.y,
+        this.controls.target.z,
+        targetDist,
+        targetHeading,
+        targetTilt,
+      );
+      this.camera.position.set(nx, ny, nz);
+      this.camTransitionActive = false;
+      this.orbitTweenActive = false;
+      this.controls.update();
+      this.emitCameraSync(true);
+      return;
+    }
+
+    this.camTransitionActive = false;
+    this.orbitGoalHeading = targetHeading;
+    this.orbitGoalTilt = targetTilt;
+    this.orbitGoalDist = targetDist;
+    this.orbitTweenActive = true;
+  }
+
+  /** Smoothly rotates the camera horizontally back to True North-Up (000° N) around the active focus target. */
+  public snapToNorth(): void {
+    this.setHeading(0);
   }
 
   public setAnimationPaused(paused: boolean): void {
@@ -1071,7 +1180,7 @@ export class ViennaScene {
 
   private emitCameraSync(force = false, now = performance.now()): void {
     if (!this.callbacks.onCameraTargetChange) return;
-    if (!force && now - this.lastCamSyncTime < 110) return;
+    if (!force && now - this.lastCamSyncTime < 24) return;
 
     const tx = this.controls.target.x;
     const ty = this.controls.target.y;
@@ -1090,10 +1199,10 @@ export class ViennaScene {
     const moved =
       force ||
       Number.isNaN(this.lastCamSyncX) ||
-      Math.hypot(tx - this.lastCamSyncX, tz - this.lastCamSyncZ) > 0.25 ||
-      Math.abs(d - this.lastCamSyncDist) > 0.6 ||
-      headingDelta > 0.6 ||
-      Math.abs(tilt - this.lastCamSyncTilt) > 0.8;
+      Math.hypot(tx - this.lastCamSyncX, tz - this.lastCamSyncZ) > 0.04 ||
+      Math.abs(d - this.lastCamSyncDist) > 0.08 ||
+      headingDelta > 0.15 ||
+      Math.abs(tilt - this.lastCamSyncTilt) > 0.2;
 
     if (moved) {
       this.lastCamSyncTime = now;
@@ -1213,6 +1322,37 @@ export class ViennaScene {
       this.fog.density = THREE.MathUtils.lerp(this.fog.density, this.targetFogDensity, dampL);
       if (!this.transparentOverlay && this.scene.background instanceof THREE.Color) {
         this.scene.background.copy(this.fog.color);
+      }
+    }
+
+    // Smooth spherical orbit tween for seamless compass turns & zoom buttons
+    if (this.orbitTweenActive) {
+      const cur = this.getCurrentOrbit();
+      const dHeading = shortestAngleDeltaDeg(cur.heading, this.orbitGoalHeading);
+      const dTilt = this.orbitGoalTilt - cur.tilt;
+      const dDist = this.orbitGoalDist - cur.distance;
+      const k = 1 - Math.exp(-11 * Math.min(0.14, dt));
+
+      const done =
+        Math.abs(dHeading) < 0.25 &&
+        Math.abs(dTilt) < 0.2 &&
+        Math.abs(dDist) < 0.15;
+
+      const nextHeading = done ? this.orbitGoalHeading : cur.heading + dHeading * k;
+      const nextTilt = done ? this.orbitGoalTilt : cur.tilt + dTilt * k;
+      const nextDist = done ? this.orbitGoalDist : cur.distance + dDist * k;
+
+      const [nx, ny, nz] = computeCameraPositionFromOrbit(
+        this.controls.target.x,
+        this.controls.target.y,
+        this.controls.target.z,
+        nextDist,
+        nextHeading,
+        nextTilt,
+      );
+      this.camera.position.set(nx, ny, nz);
+      if (done) {
+        this.orbitTweenActive = false;
       }
     }
 

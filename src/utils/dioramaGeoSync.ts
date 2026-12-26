@@ -36,22 +36,35 @@ export function latLngToWorldXZ(lat: number, lng: number): { x: number; z: numbe
   };
 }
 
+export function normalizeHeadingDeg(headingDeg: number): number {
+  return ((headingDeg % 360) + 360) % 360;
+}
+
+/**
+ * Shortest signed angular delta in [-180, 180] from currentDeg to targetDeg.
+ */
+export function shortestAngleDeltaDeg(currentDeg: number, targetDeg: number): number {
+  const diff = normalizeHeadingDeg(targetDeg) - normalizeHeadingDeg(currentDeg);
+  return ((diff + 540) % 360) - 180;
+}
+
 /**
  * Matches horizontal ground meters-per-pixel between Three.js PerspectiveCamera and Web Mercator Google Maps.
+ * Supports seamless zooming from close street detail (dist ~10) out to the full Vienna basin (dist ~520).
  */
 export function cameraDistanceToMapZoom(
   distance: number,
   viewportHeight = 800,
   fovDeg = 42,
 ): number {
-  const clampedDist = Math.max(12, Math.min(180, distance));
+  const clampedDist = Math.max(10, Math.min(520, distance));
   const safeHeight = Math.max(320, viewportHeight);
   const tanHalfFov = Math.tan(((fovDeg * 0.5) * Math.PI) / 180);
   const worldMetersPerPixel = (2 * clampedDist * tanHalfFov * METERS_PER_WORLD_UNIT) / safeHeight;
   // Web Mercator meters per pixel at lat 48.2116° N = 156543.03392 * cos(lat) / 2^zoom ≈ 104315 / 2^zoom
   const metersAtZoom0 = 156543.03392 * Math.cos((ANCHOR_LAT * Math.PI) / 180);
   const rawZoom = Math.log2(metersAtZoom0 / worldMetersPerPixel);
-  return Math.max(11.4, Math.min(16.2, Number(rawZoom.toFixed(2))));
+  return Math.max(10.2, Math.min(17.2, Number(rawZoom.toFixed(3))));
 }
 
 /**
@@ -68,7 +81,7 @@ export function computeCameraHeadingDeg(
   const vz = targetZ - camZ;
   if (Math.hypot(vx, vz) < 1e-5) return 0;
   const deg = (Math.atan2(vx, -vz) * 180) / Math.PI;
-  return ((deg % 360) + 360) % 360;
+  return normalizeHeadingDeg(deg);
 }
 
 /**
@@ -84,18 +97,60 @@ export function computeCameraTiltDeg(
   return Math.max(0, Math.min(85, tilt));
 }
 
+/**
+ * Inverse spherical orbit helper: computes Three.js camera (x, y, z) around target
+ * for a given orbit distance, geographic compass headingDeg [0, 360), and tiltDeg [8, 82].
+ */
+export function computeCameraPositionFromOrbit(
+  targetX: number,
+  targetY: number,
+  targetZ: number,
+  distance: number,
+  headingDeg: number,
+  tiltDeg: number,
+): [number, number, number] {
+  const safeDist = Math.max(10, Math.min(520, distance));
+  const safeTilt = Math.max(8, Math.min(82, tiltDeg));
+  const hRad = (normalizeHeadingDeg(headingDeg) * Math.PI) / 180;
+  const tRad = (safeTilt * Math.PI) / 180;
+  const horiz = safeDist * Math.sin(tRad);
+  const dy = safeDist * Math.cos(tRad);
+  return [
+    targetX - horiz * Math.sin(hRad),
+    targetY + dy,
+    targetZ + horiz * Math.cos(hRad),
+  ];
+}
+
+/**
+ * Converts a pointer position relative to a circular compass dial center into [0, 360) bearing degrees.
+ * Top = 0° (N), Right = 90° (E), Bottom = 180° (S), Left = 270° (W).
+ */
+export function computeCompassDialAngleDeg(
+  clientX: number,
+  clientY: number,
+  centerX: number,
+  centerY: number,
+): number {
+  const dx = clientX - centerX;
+  const dy = clientY - centerY;
+  if (Math.hypot(dx, dy) < 1e-4) return 0;
+  const deg = (Math.atan2(dx, -dy) * 180) / Math.PI;
+  return normalizeHeadingDeg(deg);
+}
+
 export type CardinalDirection = 'N' | 'NE' | 'E' | 'SE' | 'S' | 'SW' | 'W' | 'NW';
 
 const CARDINALS: CardinalDirection[] = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
 export function getCardinalDirection(headingDeg: number): CardinalDirection {
-  const normalized = ((headingDeg % 360) + 360) % 360;
+  const normalized = normalizeHeadingDeg(headingDeg);
   const index = Math.round(normalized / 45) % 8;
   return CARDINALS[index];
 }
 
 export function formatCompassReading(headingDeg: number): string {
-  const normalized = Math.round(((headingDeg % 360) + 360) % 360) % 360;
+  const normalized = Math.round(normalizeHeadingDeg(headingDeg)) % 360;
   const padded = String(normalized).padStart(3, '0');
   return `${padded}° ${getCardinalDirection(normalized)}`;
 }

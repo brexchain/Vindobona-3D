@@ -57,7 +57,6 @@ export default function App() {
   const [backdropZoom, setBackdropZoom] = useState<number>(14.2);
   const [backdropHeading, setBackdropHeading] = useState<number>(0);
   const [backdropTilt, setBackdropTilt] = useState<number>(40);
-  const [backdropRotatable, setBackdropRotatable] = useState<boolean>(false);
   const [activeEra, setActiveEra] = useState<EraId>('100');
   const [activeFocus, setActiveFocus] = useState<CameraFocusId>('inner_city');
   const [focusTrigger, setFocusTrigger] = useState(0);
@@ -192,11 +191,6 @@ export default function App() {
   useEffect(() => {
     sceneRef.current?.setAnimationPaused(animationPaused);
   }, [animationPaused]);
-
-  // Keep 3D azimuth locked to True North whenever raster Google Maps tiles are North-Up only
-  useEffect(() => {
-    sceneRef.current?.setAzimuthLocked(!backdropRotatable);
-  }, [backdropRotatable]);
 
   const handleSelectEra = useCallback((eraId: EraId, focusOverride?: CameraFocusId) => {
     setActiveEra(eraId);
@@ -429,9 +423,9 @@ export default function App() {
               center={backdropCenter}
               zoom={backdropZoom}
               heading={backdropHeading}
+              tilt={backdropTilt}
               mapStyle={mapStyle}
               mapBaseOpacity={mapBaseOpacity}
-              onRotatableChange={setBackdropRotatable}
             />
           </div>
 
@@ -518,7 +512,17 @@ export default function App() {
                   <CompassWidget
                     headingDeg={backdropHeading}
                     tiltDeg={backdropTilt}
+                    onChangeHeading={(deg) => sceneRef.current?.setHeading(deg)}
                     onResetNorth={() => sceneRef.current?.snapToNorth()}
+                    onToggleTilt={() =>
+                      sceneRef.current?.setTilt(backdropTilt < 24 ? 44 : 16)
+                    }
+                    onZoomIn={() => sceneRef.current?.zoomByFactor(0.74)}
+                    onZoomOut={() => sceneRef.current?.zoomByFactor(1.38)}
+                    onWideOverview={() => {
+                      setActiveFocus('overview');
+                      sceneRef.current?.focusCamera([-4, 155, 138], [-4, 1, -2]);
+                    }}
                   />
                 </div>
               )}

@@ -5,9 +5,12 @@ import {
   APILoadingStatus,
   APIProvider,
   Map as GoogleMap,
+  RenderingType,
   useApiLoadingStatus,
   useMap,
 } from '@vis.gl/react-google-maps';
+import { normalizeHeadingDeg, shortestAngleDeltaDeg } from '../utils/dioramaGeoSync';
+import { hasHardwareWebGL } from '../utils/webglSupport';
 import { CameraFocusId, EraId, LandmarkRecord } from '../data/historyData';
 import {
   AnimatedActorKind,
@@ -364,6 +367,16 @@ function EraVectorOverlays({
   return null;
 }
 
+export interface MapCameraCommand {
+  id: number;
+  zoomDelta?: number;
+  targetZoom?: number;
+  targetCenter?: LatLngLiteral;
+  targetHeading?: number;
+  targetTilt?: number;
+  animate?: boolean;
+}
+
 function MapCameraController({
   activeFocus,
   focusTrigger,
@@ -375,11 +388,13 @@ function MapCameraController({
   rideFollowCamera,
   mapFocusTarget,
   mapStyle,
-  resetHeadingTrigger,
+  vectorCapable,
+  cameraCommand,
   onCursorMove,
   onCenterChange,
   onZoomChange,
   onHeadingChange,
+  onTiltChange,
 }: {
   activeFocus: CameraFocusId;
   focusTrigger: number;
@@ -391,11 +406,13 @@ function MapCameraController({
   rideFollowCamera: boolean;
   mapFocusTarget?: { coords: LatLngLiteral; zoom: number; trigger: number } | null;
   mapStyle: MapStyleId;
-  resetHeadingTrigger: number;
+  vectorCapable: boolean;
+  cameraCommand: MapCameraCommand | null;
   onCursorMove: (coords: LatLngLiteral | null) => void;
   onCenterChange: (coords: LatLngLiteral) => void;
   onZoomChange: (zoom: number) => void;
   onHeadingChange: (heading: number) => void;
+  onTiltChange: (tilt: number) => void;
 }) {
   const map = useMap();
   const lastTriggerRef = useRef<number>(-1);
@@ -404,32 +421,59 @@ function MapCameraController({
   const lastBuildingIdRef = useRef<string | null>(null);
   const lastStreetIdRef = useRef<string | null>(null);
   const lastFollowPanRef = useRef<number>(0);
+  const lastCmdIdRef = useRef<number>(-1);
+  const lastEffectiveStyleRef = useRef<MapStyleId | null>(null);
+  const tweenFrameRef = useRef<number>(0);
+  const desiredHeadingRef = useRef<number>(0);
+  const desiredTiltRef = useRef<number>(0);
 
   const cursorCallbackRef = useRef(onCursorMove);
   const centerCallbackRef = useRef(onCenterChange);
   const zoomCallbackRef = useRef(onZoomChange);
   const headingCallbackRef = useRef(onHeadingChange);
-  const lastResetRef = useRef(resetHeadingTrigger);
+  const tiltCallbackRef = useRef(onTiltChange);
 
   useEffect(() => {
     cursorCallbackRef.current = onCursorMove;
     centerCallbackRef.current = onCenterChange;
     zoomCallbackRef.current = onZoomChange;
     headingCallbackRef.current = onHeadingChange;
+    tiltCallbackRef.current = onTiltChange;
   });
+
+  const syncEffectiveMapStyle = useCallback(
+    (headingVal: number, tiltVal: number) => {
+      if (!map) return;
+      const norm = normalizeHeadingDeg(headingVal);
+      const isTurned = norm > 1.2 && norm < 358.8;
+      const isTilted = tiltVal > 1.2;
+      const nextStyle: MapStyleId =
+        vectorCapable && mapStyle === 'terrain' && (isTurned || isTilted)
+          ? 'roadmap'
+          : mapStyle;
+      if (lastEffectiveStyleRef.current !== nextStyle) {
+        lastEffectiveStyleRef.current = nextStyle;
+        map.setMapTypeId(nextStyle);
+      }
+    },
+    [map, mapStyle, vectorCapable],
+  );
 
   useEffect(() => {
     if (!map) return;
-    map.setMapTypeId(mapStyle);
-  }, [map, mapStyle]);
-
-  useEffect(() => {
-    if (!map || resetHeadingTrigger === lastResetRef.current) return;
-    lastResetRef.current = resetHeadingTrigger;
-    map.setHeading(0);
-    map.setTilt(0);
-    headingCallbackRef.current(0);
-  }, [map, resetHeadingTrigger]);
+    map.setOptions({
+      isFractionalZoomEnabled: true,
+      minZoom: 9.5,
+      maxZoom: 19,
+      ...(vectorCapable
+        ? {
+            headingInteractionEnabled: true,
+            tiltInteractionEnabled: true,
+          }
+        : {}),
+    });
+    syncEffectiveMapStyle(desiredHeadingRef.current, desiredTiltRef.current);
+  }, [map, vectorCapable, syncEffectiveMapStyle]);
 
   useEffect(() => {
     if (!map) return;
@@ -444,9 +488,23 @@ function MapCameraController({
     const outListener = map.addListener('mouseout', () => {
       cursorCallbackRef.current(null);
     });
+    const zoomListener = map.addListener('zoom_changed', () => {
+      const z = map.getZoom();
+      if (typeof z === 'number') zoomCallbackRef.current(z);
+    });
     const headingListener = map.addListener('heading_changed', () => {
       const h = map.getHeading();
-      if (typeof h === 'number') headingCallbackRef.current(h);
+      if (typeof h === 'number') {
+        desiredHeadingRef.current = h;
+        headingCallbackRef.current(h);
+      }
+    });
+    const tiltListener = map.addListener('tilt_changed', () => {
+      const t = map.getTilt();
+      if (typeof t === 'number') {
+        desiredTiltRef.current = t;
+        tiltCallbackRef.current(t);
+      }
     });
     const idleListener = map.addListener('idle', () => {
       const c = map.getCenter();
@@ -455,14 +513,116 @@ function MapCameraController({
       if (typeof z === 'number') zoomCallbackRef.current(z);
       const h = map.getHeading();
       if (typeof h === 'number') headingCallbackRef.current(h);
+      const t = map.getTilt();
+      if (typeof t === 'number') tiltCallbackRef.current(t);
     });
     return () => {
       moveListener.remove();
       outListener.remove();
+      zoomListener.remove();
       headingListener.remove();
+      tiltListener.remove();
       idleListener.remove();
+      cancelAnimationFrame(tweenFrameRef.current);
     };
   }, [map]);
+
+  // Execute smooth compass turn, tilt toggle, and seamless fractional zoom commands
+  useEffect(() => {
+    if (!map || !cameraCommand || cameraCommand.id === lastCmdIdRef.current) return;
+    lastCmdIdRef.current = cameraCommand.id;
+    cancelAnimationFrame(tweenFrameRef.current);
+
+    const c = map.getCenter();
+    const startCenter: LatLngLiteral = c
+      ? { lat: c.lat(), lng: c.lng() }
+      : DEFAULT_CENTER;
+    const startZoom = map.getZoom() ?? DEFAULT_ZOOM;
+    const startHeading = map.getHeading() ?? desiredHeadingRef.current ?? 0;
+    const startTilt = map.getTilt() ?? desiredTiltRef.current ?? 0;
+
+    const endCenter = cameraCommand.targetCenter ?? startCenter;
+    const rawEndZoom =
+      cameraCommand.targetZoom !== undefined
+        ? cameraCommand.targetZoom
+        : cameraCommand.zoomDelta !== undefined
+          ? startZoom + cameraCommand.zoomDelta
+          : startZoom;
+    const endZoom = Math.max(9.5, Math.min(18.5, rawEndZoom));
+    const endHeading =
+      cameraCommand.targetHeading !== undefined
+        ? normalizeHeadingDeg(cameraCommand.targetHeading)
+        : startHeading;
+    const endTilt =
+      cameraCommand.targetTilt !== undefined
+        ? Math.max(0, Math.min(55, cameraCommand.targetTilt))
+        : startTilt;
+
+    desiredHeadingRef.current = endHeading;
+    desiredTiltRef.current = endTilt;
+    syncEffectiveMapStyle(endHeading, endTilt);
+
+    const applyCamera = (next: google.maps.CameraOptions) => {
+      const canVectorRotate =
+        vectorCapable &&
+        typeof map.getRenderingType === 'function' &&
+        map.getRenderingType() === google.maps.RenderingType.VECTOR;
+
+      const safeOptions: google.maps.CameraOptions = canVectorRotate
+        ? next
+        : { center: next.center, zoom: next.zoom };
+
+      if (typeof map.moveCamera === 'function') {
+        map.moveCamera(safeOptions);
+      } else {
+        if (safeOptions.center) map.setCenter(safeOptions.center);
+        if (typeof safeOptions.zoom === 'number') map.setZoom(safeOptions.zoom);
+      }
+    };
+
+    if (cameraCommand.animate === false || !vectorCapable) {
+      applyCamera({
+        center: endCenter,
+        zoom: endZoom,
+        heading: endHeading,
+        tilt: endTilt,
+      });
+      zoomCallbackRef.current(endZoom);
+      headingCallbackRef.current(map.getHeading() ?? 0);
+      tiltCallbackRef.current(map.getTilt() ?? 0);
+      return;
+    }
+
+    const dHeading = shortestAngleDeltaDeg(startHeading, endHeading);
+    const startTime = performance.now();
+    const duration = 260;
+
+    const step = (now: number) => {
+      const t = Math.min(1, (now - startTime) / duration);
+      const ease = 1 - Math.pow(1 - t, 3);
+      const curCenter = {
+        lat: startCenter.lat + (endCenter.lat - startCenter.lat) * ease,
+        lng: startCenter.lng + (endCenter.lng - startCenter.lng) * ease,
+      };
+      const curZoom = startZoom + (endZoom - startZoom) * ease;
+      const curHeading = normalizeHeadingDeg(startHeading + dHeading * ease);
+      const curTilt = startTilt + (endTilt - startTilt) * ease;
+      applyCamera({
+        center: curCenter,
+        zoom: curZoom,
+        heading: curHeading,
+        tilt: curTilt,
+      });
+      if (t < 1) {
+        tweenFrameRef.current = requestAnimationFrame(step);
+      } else {
+        zoomCallbackRef.current(endZoom);
+        headingCallbackRef.current(endHeading);
+        tiltCallbackRef.current(endTilt);
+      }
+    };
+    tweenFrameRef.current = requestAnimationFrame(step);
+  }, [map, cameraCommand, vectorCapable, syncEffectiveMapStyle]);
 
   // Preset/era trigger
   useEffect(() => {
@@ -470,8 +630,12 @@ function MapCameraController({
     if (focusTrigger === lastTriggerRef.current) return;
     lastTriggerRef.current = focusTrigger;
     const preset = MAP_CAMERA_PRESETS[activeFocus];
-    map.panTo(preset.center);
-    map.setZoom(preset.zoom);
+    if (typeof map.moveCamera === 'function') {
+      map.moveCamera({ center: preset.center, zoom: preset.zoom });
+    } else {
+      map.panTo(preset.center);
+      map.setZoom(preset.zoom);
+    }
   }, [map, activeFocus, focusTrigger]);
 
   // Explicit external focus target (e.g., jumping to a street from Streets tab)
@@ -723,8 +887,11 @@ export function RealMapView({
   const [centerCoords, setCenterCoords] = useState<LatLngLiteral>(DEFAULT_CENTER);
   const [mapZoom, setMapZoom] = useState<number>(DEFAULT_ZOOM);
   const [mapHeading, setMapHeading] = useState<number>(0);
-  const [resetHeadingTrigger, setResetHeadingTrigger] = useState<number>(0);
+  const [mapTilt, setMapTilt] = useState<number>(0);
+  const [cameraCommand, setCameraCommand] = useState<MapCameraCommand | null>(null);
+  const cmdCounterRef = useRef<number>(0);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const vectorCapable = useMemo(() => hasHardwareWebGL(), []);
 
   const visibleStreets = useMemo(() => getVisibleStreetsForEra(activeEra), [activeEra]);
   const visibleBuildings = useMemo(() => getVisibleBuildingsForEra(activeEra), [activeEra]);
@@ -767,6 +934,18 @@ export function RealMapView({
   const handleHeadingChange = useCallback((heading: number) => {
     setMapHeading(heading);
   }, []);
+
+  const handleTiltChange = useCallback((tilt: number) => {
+    setMapTilt(tilt);
+  }, []);
+
+  const sendCameraCommand = useCallback(
+    (cmd: Omit<MapCameraCommand, 'id'>) => {
+      cmdCounterRef.current += 1;
+      setCameraCommand({ id: cmdCounterRef.current, ...cmd });
+    },
+    [],
+  );
 
   const overlayLegend = ERA_GEO_OVERLAYS[activeEra].legend;
   const displayedCoords = heroRiderSample?.position ?? cursorCoords ?? centerCoords;
@@ -811,10 +990,16 @@ export function RealMapView({
         <MapLoadingWatcher onStatusError={setLoadError} />
         <GoogleMap
           mapId="DEMO_MAP_ID"
+          renderingType={vectorCapable ? RenderingType.VECTOR : undefined}
           internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
           defaultCenter={DEFAULT_CENTER}
           defaultZoom={DEFAULT_ZOOM}
           mapTypeId={mapStyle}
+          isFractionalZoomEnabled={true}
+          headingInteractionEnabled={vectorCapable}
+          tiltInteractionEnabled={vectorCapable}
+          minZoom={9.5}
+          maxZoom={19}
           gestureHandling="greedy"
           disableDefaultUI={true}
           clickableIcons={false}
@@ -832,11 +1017,13 @@ export function RealMapView({
             rideFollowCamera={rideFollowCamera}
             mapFocusTarget={mapFocusTarget}
             mapStyle={mapStyle}
-            resetHeadingTrigger={resetHeadingTrigger}
+            vectorCapable={vectorCapable}
+            cameraCommand={cameraCommand}
             onCursorMove={handleCursorMove}
             onCenterChange={handleCenterChange}
             onZoomChange={handleZoomChange}
             onHeadingChange={handleHeadingChange}
+            onTiltChange={handleTiltChange}
           />
           <EraVectorOverlays
             activeEra={activeEra}
@@ -1118,7 +1305,37 @@ export function RealMapView({
 
                 <CompassWidget
                   headingDeg={mapHeading}
-                  onResetNorth={() => setResetHeadingTrigger((n) => n + 1)}
+                  tiltDeg={vectorCapable ? mapTilt : undefined}
+                  onChangeHeading={
+                    vectorCapable
+                      ? (deg) => sendCameraCommand({ targetHeading: deg, animate: true })
+                      : undefined
+                  }
+                  onResetNorth={() =>
+                    sendCameraCommand({ targetHeading: 0, targetTilt: 0, animate: true })
+                  }
+                  onToggleTilt={
+                    vectorCapable
+                      ? () =>
+                          sendCameraCommand({
+                            targetTilt: mapTilt > 12 ? 0 : 42,
+                            animate: true,
+                          })
+                      : undefined
+                  }
+                  onZoomIn={() =>
+                    sendCameraCommand({ zoomDelta: 0.75, animate: true })
+                  }
+                  onZoomOut={() =>
+                    sendCameraCommand({ zoomDelta: -0.75, animate: true })
+                  }
+                  onWideOverview={() =>
+                    sendCameraCommand({
+                      targetCenter: MAP_CAMERA_PRESETS.overview.center,
+                      targetZoom: 11.2,
+                      animate: true,
+                    })
+                  }
                 />
               </div>
             </div>
