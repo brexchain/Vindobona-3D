@@ -2,11 +2,19 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EraId, LANDMARKS } from '../data/historyData';
+import { HISTORICAL_RIDES, HistoricalRide } from '../data/historicalRides';
 import { getEraById, isEraAtLeast } from '../utils/historyRules';
+import {
+  RideCameraView,
+  RideSpeedMultiplier,
+  RideVehicleType,
+  sampleWorldPathXZ,
+} from '../utils/rideRules';
 import {
   computeCameraHeadingDeg,
   computeCameraPositionFromOrbit,
   computeCameraTiltDeg,
+  latLngToWorldXZ,
   normalizeHeadingDeg,
   shortestAngleDeltaDeg,
 } from '../utils/dioramaGeoSync';
@@ -24,10 +32,19 @@ import {
 } from './terrain';
 import { createProceduralTextures, ProceduralTextures } from './textures';
 import {
+  getTerrainLodForDistance,
+  TERRAIN_LOD_TIERS,
+  TerrainLodTier,
+} from '../utils/terrainLodRules';
+import {
   AnimatedBoat,
   AnimatedHorse,
   AnimatedTram,
   createDonauCity,
+  createHeroCar,
+  createHeroCarriage,
+  createHeroHorseRider,
+  createHeroTram,
   createHorseUnit,
   createImperialCampTent,
   createKarlskirche,
@@ -41,6 +58,10 @@ import {
   createStarBastions,
   createStephansdom,
   createViennaTram,
+  HeroCar,
+  HeroCarriage,
+  HeroHorseRider,
+  HeroTram,
 } from './models';
 
 export interface ProjectedLabel {
@@ -50,9 +71,20 @@ export interface ProjectedLabel {
   visible: boolean;
 }
 
+export interface SceneRideState {
+  activeRide: HistoricalRide | null;
+  progress: number;
+  playing: boolean;
+  vehicle: RideVehicleType;
+  speed: RideSpeedMultiplier;
+  cameraView: RideCameraView;
+  followCamera: boolean;
+}
+
 export interface ViennaSceneCallbacks {
   onLabelsProjected?: (labels: ProjectedLabel[]) => void;
   onWebglError?: (message: string) => void;
+  onLodChange?: (tier: TerrainLodTier) => void;
   onCameraTargetChange?: (
     targetX: number,
     targetZ: number,
@@ -155,7 +187,39 @@ export class ViennaScene {
   private frameId = 0;
   private disposed = false;
 
-  // Lighting mood interpolation targets
+  // Lighting mood interpolation targets & multi-LOD triangle terrain meshes
+  private terrainLod!: THREE.LOD;
+  private terrainLods: {
+    tier: TerrainLodTier;
+    group: THREE.Group;
+    geo: THREE.BufferGeometry;
+    mat: THREE.MeshStandardMaterial;
+    wireMat: THREE.MeshBasicMaterial;
+  }[] = [];
+  private lastEmittedLodId: string | null = null;
+  private waterMesh!: THREE.Mesh;
+  private roadMat!: THREE.MeshStandardMaterial;
+  private glorietteMound!: THREE.Mesh;
+  private skyBackdropColor = new THREE.Color(0xc2d5e6);
+
+  // Calibrated ride corridors & 4 historical hero vehicles
+  private rideCorridorSegments: { ax: number; az: number; bx: number; bz: number }[] = [];
+  private heroHorseRider!: HeroHorseRider;
+  private heroCarriage!: HeroCarriage;
+  private heroTram!: HeroTram;
+  private heroCar!: HeroCar;
+  private rideRibbonMesh: THREE.Mesh | null = null;
+  private activeRibbonRideId: string | null = null;
+  private rideState: SceneRideState = {
+    activeRide: null,
+    progress: 0,
+    playing: false,
+    vehicle: 'horse',
+    speed: 1,
+    cameraView: 'inside',
+    followCamera: true,
+  };
+  private rideCamSnapPending = false;
   private targetSunColor = new THREE.Color(0xfff0d0);
   private targetSkyColor = new THREE.Color(0xaad0ee);
   private targetGroundColor = new THREE.Color(0x627358);
@@ -206,15 +270,13 @@ export class ViennaScene {
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
-      alpha: this.transparentOverlay,
+      alpha: true,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.transparentOverlay ? 1.06 : 0.96;
-    if (this.transparentOverlay) {
-      this.renderer.setClearColor(0x000000, 0);
-    }
+    this.renderer.setClearColor(0x000000, this.transparentOverlay ? 0 : 1);
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -227,9 +289,9 @@ export class ViennaScene {
     this.container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
+    this.fog = new THREE.FogExp2(0xc2d5e6, 0.0029);
     if (!this.transparentOverlay) {
-      this.scene.background = new THREE.Color(0xc2d5e6);
-      this.fog = new THREE.FogExp2(0xc2d5e6, 0.0029);
+      this.scene.background = this.skyBackdropColor;
       this.scene.fog = this.fog;
     } else {
       this.scene.background = null;
@@ -242,7 +304,7 @@ export class ViennaScene {
     this.scene.environmentIntensity = 0.36;
     pmrem.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.5, 1400);
+    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.35, 1400);
     this.camera.position.set(4.5, 34, 18);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
@@ -252,7 +314,7 @@ export class ViennaScene {
     this.controls.minPolarAngle = 0.14;
     this.controls.minAzimuthAngle = -Infinity;
     this.controls.maxAzimuthAngle = Infinity;
-    this.controls.minDistance = 10;
+    this.controls.minDistance = 8;
     this.controls.maxDistance = 520;
     this.controls.zoomSpeed = 1.25;
     this.controls.rotateSpeed = 0.85;
@@ -263,6 +325,7 @@ export class ViennaScene {
 
     this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
 
+    this.computeRideCorridorSegments();
     this.buildLights();
     this.buildTerrainAndWater();
     this.buildRoads();
@@ -271,7 +334,8 @@ export class ViennaScene {
     this.buildSettlementLayers();
     this.buildAnimatedActors();
 
-    // Apply initial era immediately without snap glitch
+    // Apply initial backdrop visibility & era immediately without snap glitch
+    this.applyBackdropMode();
     this.setEra('100', true);
 
     if (!this.isSoftwareGl) {
@@ -309,10 +373,9 @@ export class ViennaScene {
     this.scene.add(rimLight);
   }
 
-  private buildTerrainAndWater(): void {
+  private buildTerrainGeometry(segments: number): THREE.BufferGeometry {
     const size = 280;
-    const segs = 112;
-    const geo = new THREE.PlaneGeometry(size, size, segs, segs);
+    const geo = new THREE.PlaneGeometry(size, size, segments, segments);
     geo.rotateX(-Math.PI * 0.5);
 
     const pos = geo.attributes.position as THREE.BufferAttribute;
@@ -347,14 +410,14 @@ export class ViennaScene {
       } else if (Math.hypot(x + 12, z + 24) < 12 || Math.hypot(x + 28, z + 8) < 11) {
         // Sunlit Grinzing & Ottakring vineyard soils
         r = 0.32;
-        g = 0.40;
+        g = 0.4;
         b = 0.18;
       } else {
         // Open Vienna basin meadow
         const n = Math.sin(x * 0.09) * Math.cos(z * 0.09) * 0.035;
         r = 0.27 + n;
         g = 0.38 + n;
-        b = 0.20 + n * 0.5;
+        b = 0.2 + n * 0.5;
       }
 
       colors[i * 3] = r;
@@ -364,21 +427,53 @@ export class ViennaScene {
 
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
+    return geo;
+  }
 
-    const terrainMat = new THREE.MeshStandardMaterial({
-      vertexColors: true,
-      bumpMap: this.textures.terrainBump,
-      bumpScale: 0.32,
-      roughness: 0.96,
-      metalness: 0.0,
-      transparent: this.transparentOverlay,
-      opacity: this.transparentOverlay ? 0.24 : 1.0,
-      depthWrite: !this.transparentOverlay,
-    });
-    const terrain = new THREE.Mesh(geo, terrainMat);
-    terrain.receiveShadow = !this.isSoftwareGl;
-    terrain.visible = !this.transparentOverlay;
-    this.scene.add(terrain);
+  private buildTerrainAndWater(): void {
+    this.terrainLod = new THREE.LOD();
+    this.terrainLods = [];
+
+    for (const tier of TERRAIN_LOD_TIERS) {
+      const geo = this.buildTerrainGeometry(tier.segments);
+      const mat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        flatShading: true,
+        bumpMap: this.textures.terrainBump,
+        bumpScale: tier.id === 'street' ? 0.28 : 0.18,
+        roughness: 0.94,
+        metalness: 0.02,
+        transparent: this.transparentOverlay,
+        opacity: this.transparentOverlay ? 0.24 : 1.0,
+        depthWrite: !this.transparentOverlay,
+      });
+
+      const wireMat = new THREE.MeshBasicMaterial({
+        color: this.transparentOverlay ? 0xe7d39b : 0x1e2e24,
+        wireframe: true,
+        transparent: true,
+        opacity: this.transparentOverlay ? tier.wireOpacity * 0.55 : tier.wireOpacity,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.receiveShadow = !this.isSoftwareGl;
+
+      const wireMesh = new THREE.Mesh(geo, wireMat);
+      wireMesh.position.y = 0.02;
+
+      const lodGroup = new THREE.Group();
+      lodGroup.add(mesh, wireMesh);
+
+      this.terrainLod.addLevel(lodGroup, tier.minDistance);
+      this.terrainLods.push({ tier, group: lodGroup, geo, mat, wireMat });
+    }
+
+    this.terrainLod.visible = !this.transparentOverlay;
+    this.scene.add(this.terrainLod);
 
     // Animated water plane sitting cleanly at WATER_LEVEL across the carved channels
     const waterGeo = new THREE.PlaneGeometry(290, 260, 1, 1);
@@ -395,11 +490,11 @@ export class ViennaScene {
       opacity: this.transparentOverlay ? 0.42 : 1.0,
       depthWrite: !this.transparentOverlay,
     });
-    const water = new THREE.Mesh(waterGeo, waterMat);
-    water.position.y = WATER_LEVEL;
-    water.receiveShadow = !this.isSoftwareGl;
-    water.visible = !this.transparentOverlay;
-    this.scene.add(water);
+    this.waterMesh = new THREE.Mesh(waterGeo, waterMat);
+    this.waterMesh.position.y = WATER_LEVEL;
+    this.waterMesh.receiveShadow = !this.isSoftwareGl;
+    this.waterMesh.visible = !this.transparentOverlay;
+    this.scene.add(this.waterMesh);
 
     // Artificial Donauinsel (Danube Island, 1972–1988) emerging only in Modern 2026 era
     const islandPoints: THREE.Vector3[] = [];
@@ -417,8 +512,37 @@ export class ViennaScene {
     this.scene.add(this.donauinsel);
   }
 
+  private computeRideCorridorSegments(): void {
+    this.rideCorridorSegments = [];
+    for (const ride of HISTORICAL_RIDES) {
+      for (let i = 1; i < ride.path.length; i++) {
+        const a = latLngToWorldXZ(ride.path[i - 1].lat, ride.path[i - 1].lng);
+        const b = latLngToWorldXZ(ride.path[i].lat, ride.path[i].lng);
+        this.rideCorridorSegments.push({ ax: a.x, az: a.z, bx: b.x, bz: b.z });
+      }
+    }
+  }
+
+  private isNearRideCorridor(x: number, z: number, clearance = 2.25): boolean {
+    const cSq = clearance * clearance;
+    for (const seg of this.rideCorridorSegments) {
+      const abx = seg.bx - seg.ax;
+      const abz = seg.bz - seg.az;
+      const lenSq = abx * abx + abz * abz;
+      const t = lenSq > 0
+        ? Math.max(0, Math.min(1, ((x - seg.ax) * abx + (z - seg.az) * abz) / lenSq))
+        : 0;
+      const px = seg.ax + abx * t;
+      const pz = seg.az + abz * t;
+      const dx = x - px;
+      const dz = z - pz;
+      if (dx * dx + dz * dz < cSq) return true;
+    }
+    return false;
+  }
+
   private buildRoads(): void {
-    const roadMat = new THREE.MeshStandardMaterial({
+    this.roadMat = new THREE.MeshStandardMaterial({
       color: this.transparentOverlay ? 0xd8b874 : 0x9b8667,
       roughness: 0.92,
       transparent: this.transparentOverlay,
@@ -427,6 +551,22 @@ export class ViennaScene {
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     });
+
+    const addRoadRibbon = (vecs: THREE.Vector3[], radius: number) => {
+      const curve = new THREE.CatmullRomCurve3(vecs);
+      const geo = new THREE.TubeGeometry(curve, 44, radius, 4, false);
+      const attr = geo.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < attr.count; i++) {
+        const px = attr.getX(i);
+        const pz = attr.getZ(i);
+        attr.setY(i, buildGroundY(px, pz) + 0.12);
+      }
+      geo.computeVertexNormals();
+      const mesh = new THREE.Mesh(geo, this.roadMat);
+      mesh.receiveShadow = !this.isSoftwareGl;
+      this.scene.add(mesh);
+      return curve;
+    };
 
     const paths: [number, number][][] = [
       // Mariahilfer Straße / Imperial road: Inner City -> Gumpendorf -> Schönbrunn Gate -> Penzing
@@ -460,23 +600,44 @@ export class ViennaScene {
       ],
     ];
 
-    const roadRadius = this.transparentOverlay ? 0.36 : 0.72;
     for (const raw of paths) {
-      const vecs = raw.map(([x, z]) => new THREE.Vector3(x, buildGroundY(x, z) + 0.14, z));
-      const curve = new THREE.CatmullRomCurve3(vecs);
-      const geo = new THREE.TubeGeometry(curve, 36, roadRadius, 4, false);
-      // Flatten tube slightly vertically so it lies flush like a road ribbon
-      const attr = geo.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < attr.count; i++) {
-        const px = attr.getX(i);
-        const pz = attr.getZ(i);
-        attr.setY(i, buildGroundY(px, pz) + 0.14);
-      }
-      geo.computeVertexNormals();
-      const mesh = new THREE.Mesh(geo, roadMat);
-      mesh.receiveShadow = !this.isSoftwareGl;
-      this.scene.add(mesh);
+      const vecs = raw.map(([x, z]) => new THREE.Vector3(x, buildGroundY(x, z) + 0.12, z));
+      addRoadRibbon(vecs, 0.72);
     }
+
+    // Calibrated 3D geo-streets + warm wayside lanterns matching HISTORICAL_RIDES corridors
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x2a2f35, roughness: 0.72, metalness: 0.5 });
+    const globeMat = new THREE.MeshBasicMaterial({ color: 0xffe09a });
+    const poleGeo = new THREE.CylinderGeometry(0.05, 0.07, 1.5, 6);
+    const globeGeo = new THREE.SphereGeometry(0.13, 8, 8);
+    const lanternGroup = new THREE.Group();
+
+    for (const ride of HISTORICAL_RIDES) {
+      const vecs = ride.path.map((p) => {
+        const w = latLngToWorldXZ(p.lat, p.lng);
+        return new THREE.Vector3(w.x, buildGroundY(w.x, w.z) + 0.12, w.z);
+      });
+      if (vecs.length < 2) continue;
+      addRoadRibbon(vecs, 0.68);
+
+      const postCount = 6;
+      for (let i = 0; i < postCount; i++) {
+        const frac = (i + 0.5) / postCount;
+        const s = sampleWorldPathXZ(ride.path, frac);
+        const side = i % 2 === 0 ? 1 : -1;
+        // Perpendicular offset out of the vehicle lane
+        const lx = s.x + -s.dirZ * side * 1.55;
+        const lz = s.z + s.dirX * side * 1.55;
+        if (isWaterPoint(lx, lz)) continue;
+        const ly = buildGroundY(lx, lz);
+        const pole = new THREE.Mesh(poleGeo, poleMat);
+        pole.position.set(lx, ly + 0.75, lz);
+        const globe = new THREE.Mesh(globeGeo, globeMat);
+        globe.position.set(lx, ly + 1.56, lz);
+        lanternGroup.add(pole, globe);
+      }
+    }
+    this.scene.add(lanternGroup);
   }
 
   private buildFoliageAndVineyards(): void {
@@ -495,13 +656,14 @@ export class ViennaScene {
       const z = (rand() - 0.5) * 175;
       if (isWaterPoint(x, z)) continue;
 
-      // Avoid Inner City core, Schönbrunn parterre, village centers
+      // Avoid Inner City core, Schönbrunn parterre, village centers, and street ride corridors
       if (Math.hypot(x - 4, z + 2) < 15.5) continue;
       if (Math.hypot(x + 32.5, z - 25.5) < 12.5) continue;
       if (Math.hypot(x + 9.7, z - 13.7) < 6.2) continue;
       if (Math.hypot(x + 37.2, z - 17.6) < 6.2) continue;
       if (Math.hypot(x - 24.9, z - 10.9) < 6.2) continue;
       if (Math.hypot(x - 29.6, z + 20.8) < 11) continue;
+      if (this.isNearRideCorridor(x, z, 2.3)) continue;
 
       // Prefer Wienerwald hills, Kahlenberg, Danube floodplain woods, Schönbrunn outer park
       const inForestZone =
@@ -572,8 +734,9 @@ export class ViennaScene {
 
   private buildHistoricalStructures(): void {
     const sh = !this.isSoftwareGl;
+    const isRoadCheck = (wx: number, wz: number) => this.isNearRideCorridor(wx, wz, 2.3);
 
-    this.romanCastrum = createRomanCastrum(this.textures, sh);
+    this.romanCastrum = createRomanCastrum(this.textures, sh, isRoadCheck);
     this.scene.add(this.romanCastrum);
 
     this.romanAqueduct = createRomanAqueduct(this.textures, sh);
@@ -582,10 +745,10 @@ export class ViennaScene {
     this.imperialTent = createImperialCampTent(sh);
     this.scene.add(this.imperialTent);
 
-    this.medievalWalls = createMedievalWalls(this.textures, sh);
+    this.medievalWalls = createMedievalWalls(this.textures, sh, isRoadCheck);
     this.scene.add(this.medievalWalls);
 
-    this.starBastions = createStarBastions(this.textures, sh);
+    this.starBastions = createStarBastions(this.textures, sh, isRoadCheck);
     this.scene.add(this.starBastions);
 
     this.linienwall = createLinienwall(sh);
@@ -598,23 +761,20 @@ export class ViennaScene {
     this.katterburgRuins = schon.ruinsGroup;
     this.schonbrunnPalace = schon.palaceGroup;
     this.gloriette = schon.glorietteGroup;
-    if (this.transparentOverlay) {
-      // Keep hill elevation gentle in transparent overlay mode so perspective parallax keeps Gloriette south of the parterre
-      this.gloriette.position.y = 2.0;
-      const mound = new THREE.Mesh(
-        new THREE.ConeGeometry(7.5, 2.2, 16),
-        new THREE.MeshStandardMaterial({
-          color: 0x3b6331,
-          transparent: true,
-          opacity: 0.44,
-          roughness: 0.94,
-          depthWrite: false,
-        }),
-      );
-      mound.scale.set(1.25, 0.85, 0.65);
-      mound.position.y = -0.9;
-      this.gloriette.add(mound);
-    }
+    this.glorietteMound = new THREE.Mesh(
+      new THREE.ConeGeometry(7.5, 2.2, 16),
+      new THREE.MeshStandardMaterial({
+        color: 0x3b6331,
+        transparent: true,
+        opacity: 0.44,
+        roughness: 0.94,
+        depthWrite: false,
+      }),
+    );
+    this.glorietteMound.scale.set(1.25, 0.85, 0.65);
+    this.glorietteMound.position.y = -0.9;
+    this.glorietteMound.visible = this.transparentOverlay;
+    this.gloriette.add(this.glorietteMound);
     this.scene.add(this.katterburgRuins, this.schonbrunnPalace, this.gloriette);
 
     this.karlskirche = createKarlskirche(sh);
@@ -759,6 +919,7 @@ export class ViennaScene {
       const x = 4.5 + Math.cos(ang) * rad;
       const z = -0.8 + Math.sin(ang) * rad * 0.82;
       if (Math.hypot(x - 5.2, z - 0.9) < 3.4) continue; // keep St. Stephen's plaza clear
+      if (this.isNearRideCorridor(x, z, 2.55)) continue;
       coreSpecs.push({
         x,
         z,
@@ -782,6 +943,7 @@ export class ViennaScene {
       const z = 1 + Math.sin(ang) * rad * 0.84;
       if (isWaterPoint(x, z)) continue;
       if (Math.hypot(x + 32.5, z - 22.8) < 10) continue;
+      if (this.isNearRideCorridor(x, z, 2.7)) continue;
       baroqueSpecs.push({
         x,
         z,
@@ -807,6 +969,7 @@ export class ViennaScene {
       if (Math.hypot(x + 33.5, z - 25.5) < 13.5) continue;
       if (x < -28 && z > 20) continue; // Keep Schönbrunn hillside green
       if (Math.hypot(x + 13.9, z + 42.6) < 8) continue; // Keep Grinzing vineyards
+      if (this.isNearRideCorridor(x, z, 3.0)) continue;
       modernSpecs.push({
         x,
         z,
@@ -829,6 +992,7 @@ export class ViennaScene {
       const x = 4.5 + Math.cos(ang) * rad;
       const z = -0.8 + Math.sin(ang) * rad * 0.82;
       if (Math.hypot(x - 5.2, z - 0.9) < 3.4) continue;
+      if (this.isNearRideCorridor(x, z, 2.8)) continue;
       innerModernSpecs.push({
         x,
         z,
@@ -955,6 +1119,289 @@ export class ViennaScene {
         progress: i / 3,
         speed: 0.042,
       });
+    }
+
+    // Guided street-ride hero vehicles: 100 CE Horse, Carriage, Ring Tram, Today Electric Car (EV)
+    const sh = !this.isSoftwareGl;
+    this.heroHorseRider = createHeroHorseRider(this.textures, sh);
+    this.heroHorseRider.group.visible = false;
+    this.scene.add(this.heroHorseRider.group);
+
+    this.heroCarriage = createHeroCarriage(this.textures, sh);
+    this.heroCarriage.group.visible = false;
+    this.scene.add(this.heroCarriage.group);
+
+    this.heroTram = createHeroTram(this.textures, sh);
+    this.heroTram.group.visible = false;
+    this.scene.add(this.heroTram.group);
+
+    this.heroCar = createHeroCar(this.textures, sh);
+    this.heroCar.group.visible = false;
+    this.scene.add(this.heroCar.group);
+  }
+
+  private applyBackdropMode(): void {
+    const wMat = this.waterMesh.material as THREE.MeshPhysicalMaterial;
+
+    this.renderer.setClearColor(0x000000, this.transparentOverlay ? 0 : 1);
+    this.renderer.toneMappingExposure = this.transparentOverlay ? 1.06 : 0.96;
+
+    if (this.transparentOverlay) {
+      this.scene.background = null;
+      this.scene.fog = null;
+      this.terrainLod.visible = false;
+      this.waterMesh.visible = false;
+      for (const entry of this.terrainLods) {
+        entry.mat.transparent = true;
+        entry.mat.opacity = 0.24;
+        entry.mat.depthWrite = false;
+        entry.mat.needsUpdate = true;
+        entry.wireMat.color.setHex(0xe7d39b);
+        entry.wireMat.opacity = entry.tier.wireOpacity * 0.55;
+      }
+
+      wMat.color.setHex(0x2b7a99);
+      wMat.transparent = true;
+      wMat.opacity = 0.42;
+      wMat.depthWrite = false;
+      wMat.needsUpdate = true;
+
+      this.roadMat.color.setHex(0xd8b874);
+      this.roadMat.transparent = true;
+      this.roadMat.opacity = 0.58;
+      this.roadMat.needsUpdate = true;
+
+      this.gloriette.position.y = 2.0;
+      this.glorietteMound.visible = true;
+    } else {
+      if (this.fog) {
+        this.skyBackdropColor.copy(this.fog.color);
+      }
+      this.scene.background = this.skyBackdropColor;
+      this.scene.fog = this.fog;
+      this.terrainLod.visible = true;
+      this.waterMesh.visible = true;
+
+      for (const entry of this.terrainLods) {
+        entry.mat.transparent = false;
+        entry.mat.opacity = 1.0;
+        entry.mat.depthWrite = true;
+        entry.mat.needsUpdate = true;
+        entry.wireMat.color.setHex(0x1e2e24);
+        entry.wireMat.opacity = entry.tier.wireOpacity;
+      }
+
+      wMat.color.setHex(0x225a72);
+      wMat.transparent = false;
+      wMat.opacity = 1.0;
+      wMat.depthWrite = true;
+      wMat.needsUpdate = true;
+
+      this.roadMat.color.setHex(0x9b8667);
+      this.roadMat.transparent = false;
+      this.roadMat.opacity = 1.0;
+      this.roadMat.needsUpdate = true;
+
+      this.gloriette.position.y = 3.2;
+      this.glorietteMound.visible = false;
+    }
+  }
+
+  /** Dynamically switches between rich 3D terrain backdrop (false) and Google Maps transparent overlay (true). */
+  public setBackdropEnabled(enabled: boolean): void {
+    if (this.transparentOverlay === enabled) return;
+    this.transparentOverlay = enabled;
+    this.applyBackdropMode();
+  }
+
+  public setRideState(nextState: SceneRideState): void {
+    const rideChanged = nextState.activeRide?.id !== this.rideState.activeRide?.id;
+    const camViewChanged = nextState.cameraView !== this.rideState.cameraView;
+    const vehicleChanged = nextState.vehicle !== this.rideState.vehicle;
+    const followTurnedOn = nextState.followCamera && !this.rideState.followCamera;
+
+    this.rideState = nextState;
+
+    if (!nextState.activeRide) {
+      this.heroHorseRider.group.visible = false;
+      this.heroCarriage.group.visible = false;
+      this.heroTram.group.visible = false;
+      this.heroCar.group.visible = false;
+      if (this.rideRibbonMesh) {
+        this.rideRibbonMesh.visible = false;
+      }
+      this.controls.enabled = true;
+      return;
+    }
+
+    if (rideChanged || camViewChanged || vehicleChanged || followTurnedOn) {
+      this.rideCamSnapPending = true;
+    }
+
+    // Build / update illuminated 3D ribbon along active ride corridor
+    if (this.activeRibbonRideId !== nextState.activeRide.id) {
+      if (this.rideRibbonMesh) {
+        this.scene.remove(this.rideRibbonMesh);
+        this.rideRibbonMesh.geometry.dispose();
+        (this.rideRibbonMesh.material as THREE.Material).dispose();
+        this.rideRibbonMesh = null;
+      }
+      const vecs = nextState.activeRide.path.map((p) => {
+        const w = latLngToWorldXZ(p.lat, p.lng);
+        return new THREE.Vector3(w.x, buildGroundY(w.x, w.z) + 0.16, w.z);
+      });
+      if (vecs.length >= 2) {
+        const curve = new THREE.CatmullRomCurve3(vecs);
+        const geo = new THREE.TubeGeometry(curve, 64, 0.24, 6, false);
+        const attr = geo.attributes.position as THREE.BufferAttribute;
+        for (let i = 0; i < attr.count; i++) {
+          const px = attr.getX(i);
+          const pz = attr.getZ(i);
+          attr.setY(i, buildGroundY(px, pz) + 0.18);
+        }
+        geo.computeVertexNormals();
+        const mat = new THREE.MeshBasicMaterial({
+          color: 0xf5d273,
+          transparent: true,
+          opacity: 0.72,
+        });
+        this.rideRibbonMesh = new THREE.Mesh(geo, mat);
+        this.scene.add(this.rideRibbonMesh);
+      }
+      this.activeRibbonRideId = nextState.activeRide.id;
+    }
+    if (this.rideRibbonMesh) {
+      this.rideRibbonMesh.visible = true;
+    }
+
+    this.heroHorseRider.group.visible = nextState.vehicle === 'horse';
+    this.heroCarriage.group.visible = nextState.vehicle === 'carriage';
+    this.heroTram.group.visible = nextState.vehicle === 'tram';
+    this.heroCar.group.visible = nextState.vehicle === 'ev';
+
+    this.controls.enabled = !nextState.followCamera;
+    if (nextState.followCamera) {
+      this.camTransitionActive = false;
+      this.orbitTweenActive = false;
+    }
+    this.updateHeroRidePlacement(0);
+  }
+
+  private getActiveHeroGroup(vehicle: RideVehicleType): THREE.Group {
+    switch (vehicle) {
+      case 'horse':
+        return this.heroHorseRider.group;
+      case 'tram':
+        return this.heroTram.group;
+      case 'ev':
+        return this.heroCar.group;
+      default:
+        return this.heroCarriage.group;
+    }
+  }
+
+  private updateHeroRidePlacement(dt: number): void {
+    const { activeRide, progress, playing, vehicle, speed, cameraView, followCamera } =
+      this.rideState;
+    if (!activeRide) return;
+
+    const cur = sampleWorldPathXZ(activeRide.path, progress);
+    const ahead = sampleWorldPathXZ(activeRide.path, Math.min(1, progress + 0.012));
+    const groundY = buildGroundY(cur.x, cur.z);
+
+    let fx = ahead.x - cur.x;
+    let fz = ahead.z - cur.z;
+    const fLen = Math.hypot(fx, fz);
+    if (fLen > 0.0001) {
+      fx /= fLen;
+      fz /= fLen;
+    } else {
+      fx = cur.dirX;
+      fz = cur.dirZ;
+    }
+
+    const bob =
+      playing && !this.animationPaused && (vehicle === 'carriage' || vehicle === 'horse')
+        ? Math.sin(this.simTime * 8.5 * speed) * (vehicle === 'horse' ? 0.032 : 0.018)
+        : 0;
+
+    const activeGroup = this.getActiveHeroGroup(vehicle);
+    activeGroup.position.set(cur.x, groundY + 0.08 + bob, cur.z);
+    activeGroup.lookAt(cur.x + fx * 4, groundY + 0.08 + bob, cur.z + fz * 4);
+
+    if (playing && !this.animationPaused && dt > 0) {
+      const wheelSpin = dt * 6.5 * speed;
+      if (vehicle === 'ev') {
+        for (const w of this.heroCar.wheels) w.rotation.x += wheelSpin;
+      } else if (vehicle === 'tram') {
+        for (const w of this.heroTram.wheels) w.rotation.x += wheelSpin * 0.9;
+      } else if (vehicle === 'carriage') {
+        for (const w of this.heroCarriage.wheels) w.rotation.x += wheelSpin * 0.8;
+        const stride = this.simTime * 8.5 * speed;
+        const legs = this.heroCarriage.legs;
+        for (let i = 0; i < legs.length; i++) {
+          const offset = (i % 4) * (Math.PI * 0.5) + (i >= 4 ? 0.6 : 0);
+          legs[i].rotation.x = Math.sin(stride + offset) * 0.45;
+        }
+      } else {
+        const stride = this.simTime * 9.5 * speed;
+        const legs = this.heroHorseRider.legs;
+        for (let i = 0; i < legs.length; i++) {
+          const offset = (i % 4) * (Math.PI * 0.5);
+          legs[i].rotation.x = Math.sin(stride + offset) * 0.52;
+        }
+      }
+    }
+
+    if (followCamera) {
+      if (cameraView === 'inside') {
+        const eyeAhead =
+          vehicle === 'tram'
+            ? 1.05
+            : vehicle === 'ev'
+              ? 0.22
+              : vehicle === 'horse'
+                ? 0.25
+                : 0.14;
+        const eyeHeight =
+          vehicle === 'horse'
+            ? 1.72
+            : vehicle === 'carriage'
+              ? 1.7
+              : vehicle === 'tram'
+                ? 1.24
+                : 1.12;
+        const lookPitchY =
+          vehicle === 'horse'
+            ? 1.15
+            : vehicle === 'carriage'
+              ? 1.06
+              : vehicle === 'tram'
+                ? 0.94
+                : 0.84;
+        _vec3.set(
+          cur.x + fx * eyeAhead,
+          groundY + eyeHeight + bob * 0.6,
+          cur.z + fz * eyeAhead,
+        );
+        _vec3B.set(cur.x + fx * 12, groundY + lookPitchY, cur.z + fz * 12);
+      } else {
+        const chaseBack = vehicle === 'horse' ? 5.8 : 6.8;
+        const chaseUp = vehicle === 'horse' ? 4.2 : 4.9;
+        _vec3.set(cur.x - fx * chaseBack, groundY + chaseUp, cur.z - fz * chaseBack);
+        _vec3B.set(cur.x + fx * 2.1, groundY + 0.55, cur.z + fz * 2.1);
+      }
+
+      if (this.rideCamSnapPending || this.isSoftwareGl) {
+        this.camera.position.copy(_vec3);
+        this.controls.target.copy(_vec3B);
+        this.rideCamSnapPending = false;
+      } else {
+        const k = 1 - Math.exp(-8.5 * Math.max(0.016, dt));
+        this.camera.position.lerp(_vec3, k);
+        this.controls.target.lerp(_vec3B, k);
+      }
+      this.camera.lookAt(this.controls.target);
     }
   }
 
@@ -1179,6 +1626,13 @@ export class ViennaScene {
   }
 
   private emitCameraSync(force = false, now = performance.now()): void {
+    const d = this.camera.position.distanceTo(this.controls.target);
+    const tier = getTerrainLodForDistance(d);
+    if (tier.id !== this.lastEmittedLodId) {
+      this.lastEmittedLodId = tier.id;
+      this.callbacks.onLodChange?.(tier);
+    }
+
     if (!this.callbacks.onCameraTargetChange) return;
     if (!force && now - this.lastCamSyncTime < 24) return;
 
@@ -1188,7 +1642,6 @@ export class ViennaScene {
     const camX = this.camera.position.x;
     const camY = this.camera.position.y;
     const camZ = this.camera.position.z;
-    const d = this.camera.position.distanceTo(this.controls.target);
     const heading = computeCameraHeadingDeg(camX, camZ, tx, tz);
     const horizDist = Math.hypot(camX - tx, camZ - tz);
     const tilt = computeCameraTiltDeg(camY, ty, horizDist);
@@ -1238,15 +1691,15 @@ export class ViennaScene {
         }
         const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
         if (state === gl.UNSIGNALED) {
-          this.frameId = window.setTimeout(poll, 6);
+          this.frameId = window.setTimeout(poll, 8);
         } else {
           if (sync) gl.deleteSync(sync);
-          this.frameId = window.setTimeout(cb, 85);
+          this.frameId = window.setTimeout(cb, 105);
         }
       };
-      this.frameId = window.setTimeout(poll, 6);
+      this.frameId = window.setTimeout(poll, 8);
     } else {
-      this.frameId = window.setTimeout(cb, 90);
+      this.frameId = window.setTimeout(cb, 110);
     }
   }
 
@@ -1310,6 +1763,11 @@ export class ViennaScene {
       }
     }
 
+    // Update hero street-ride vehicle & optional inside/chase camera
+    if (this.rideState.activeRide) {
+      this.updateHeroRidePlacement(dt);
+    }
+
     // Smooth lighting mood damping
     const dampL = 1 - Math.exp(-3.5 * dt);
     this.sunLight.color.lerp(this.targetSunColor, dampL);
@@ -1326,7 +1784,7 @@ export class ViennaScene {
     }
 
     // Smooth spherical orbit tween for seamless compass turns & zoom buttons
-    if (this.orbitTweenActive) {
+    if (this.orbitTweenActive && !this.rideState.followCamera) {
       const cur = this.getCurrentOrbit();
       const dHeading = shortestAngleDeltaDeg(cur.heading, this.orbitGoalHeading);
       const dTilt = this.orbitGoalTilt - cur.tilt;
@@ -1357,7 +1815,7 @@ export class ViennaScene {
     }
 
     // Smooth damped camera transition with graceful arc lift over rooftops
-    if (this.camTransitionActive) {
+    if (this.camTransitionActive && !this.rideState.followCamera) {
       if (this.isSoftwareGl) {
         this.camera.position.copy(this.camGoalPos);
         this.controls.target.copy(this.camGoalTarget);
@@ -1378,7 +1836,14 @@ export class ViennaScene {
       }
     }
 
-    this.controls.update();
+    if (this.controls.enabled) {
+      this.controls.update();
+    }
+
+    // Automatically select appropriate terrain triangle mesh detail for current zoom
+    if (this.terrainLod.visible) {
+      this.terrainLod.update(this.camera);
+    }
 
     this.emitCameraSync(false, now);
 
@@ -1418,6 +1883,11 @@ export class ViennaScene {
     this.controls.removeEventListener('start', this.handleControlStartBound);
     this.controls.dispose();
     this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLostBound);
+    for (const entry of this.terrainLods) {
+      entry.geo.dispose();
+      entry.mat.dispose();
+      entry.wireMat.dispose();
+    }
     this.textures.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

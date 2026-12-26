@@ -8,6 +8,8 @@ interface TopHeaderProps {
   era: HistoricalEra;
   viewMode: AtlasViewMode;
   onChangeViewMode: (mode: AtlasViewMode) => void;
+  streetMapDataEnabled: boolean;
+  onToggleStreetMapData: () => void;
   showLabels: boolean;
   onToggleLabels: () => void;
   animationPaused: boolean;
@@ -20,6 +22,8 @@ export function TopHeader({
   era,
   viewMode,
   onChangeViewMode,
+  streetMapDataEnabled,
+  onToggleStreetMapData,
   showLabels,
   onToggleLabels,
   animationPaused,
@@ -33,12 +37,12 @@ export function TopHeader({
 
   return (
     <header
-      className={`pointer-events-none fixed inset-x-0 z-20 flex items-start justify-between gap-4 px-5 pt-4 md:px-7 md:pt-5 ${
+      className={`pointer-events-none fixed inset-x-0 z-20 flex flex-col gap-2 px-4 pt-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4 md:px-7 md:pt-5 ${
         quotaExceeded ? 'top-10' : 'top-0'
       }`}
     >
       <div
-        className="pointer-events-auto max-w-lg rounded-lg border border-white/12 px-4 py-3 shadow-lg"
+        className="pointer-events-auto w-full max-w-lg rounded-lg border border-white/12 px-3.5 py-2.5 shadow-lg sm:w-auto sm:px-4 sm:py-3"
         style={{ backgroundColor: 'rgba(19, 24, 30, 0.88)' }}
       >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-medium text-[#d8b154] tabular-nums">
@@ -67,39 +71,55 @@ export function TopHeader({
       </div>
 
       <div className="pointer-events-auto flex flex-wrap items-center justify-end gap-2">
-        <div
-          role="group"
-          aria-label="Atlas view mode"
-          className="inline-flex h-10 items-center rounded-lg border border-white/14 p-1 shadow-lg"
+        <label
+          className="inline-flex h-10 cursor-pointer select-none items-center gap-2 rounded-lg border border-white/14 px-3 text-xs font-medium text-[#f4f1ea] shadow-lg transition-colors hover:border-[#d8b154]/60"
           style={{ backgroundColor: 'rgba(19, 24, 30, 0.88)' }}
         >
-          <button
-            type="button"
-            onClick={() => onChangeViewMode('3d')}
-            aria-pressed={viewMode === '3d'}
-            className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d8b154] ${
-              viewMode === '3d'
-                ? 'bg-[#d8b154] text-[#13181e]'
-                : 'text-[#f4f1ea]/80 hover:text-[#f4f1ea]'
-            }`}
+          <input
+            type="checkbox"
+            checked={streetMapDataEnabled}
+            onChange={onToggleStreetMapData}
+            aria-label="Street map data"
+            className="h-3.5 w-3.5 cursor-pointer rounded accent-[#d8b154]"
+          />
+          <span className="whitespace-nowrap">Street map data</span>
+        </label>
+
+        {streetMapDataEnabled && (
+          <div
+            role="group"
+            aria-label="Atlas view mode"
+            className="inline-flex h-10 items-center rounded-lg border border-white/14 p-1 shadow-lg"
+            style={{ backgroundColor: 'rgba(19, 24, 30, 0.88)' }}
           >
-            <Box className="h-3.5 w-3.5" />
-            <span>3D Diorama</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeViewMode('map')}
-            aria-pressed={viewMode === 'map'}
-            className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d8b154] ${
-              viewMode === 'map'
-                ? 'bg-[#d8b154] text-[#13181e]'
-                : 'text-[#f4f1ea]/80 hover:text-[#f4f1ea]'
-            }`}
-          >
-            <MapIcon className="h-3.5 w-3.5" />
-            <span>Street Map</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('3d')}
+              aria-pressed={viewMode === '3d'}
+              className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d8b154] ${
+                viewMode === '3d'
+                  ? 'bg-[#d8b154] text-[#13181e]'
+                  : 'text-[#f4f1ea]/80 hover:text-[#f4f1ea]'
+              }`}
+            >
+              <Box className="h-3.5 w-3.5" />
+              <span>3D Diorama</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeViewMode('map')}
+              aria-pressed={viewMode === 'map'}
+              className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-md px-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d8b154] ${
+                viewMode === 'map'
+                  ? 'bg-[#d8b154] text-[#13181e]'
+                  : 'text-[#f4f1ea]/80 hover:text-[#f4f1ea]'
+              }`}
+            >
+              <MapIcon className="h-3.5 w-3.5" />
+              <span>Street Map</span>
+            </button>
+          </div>
+        )}
 
         <button
           type="button"

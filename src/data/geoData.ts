@@ -28,6 +28,7 @@ export type AnimatedActorKind =
   | 'cavalry'
   | 'cart'
   | 'carriage'
+  | 'car'
   | 'boat'
   | 'tram';
 

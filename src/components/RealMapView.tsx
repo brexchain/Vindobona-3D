@@ -28,6 +28,7 @@ import {
   getActiveRideStop,
   getVisibleBuildingsForEra,
   getVisibleStreetsForEra,
+  RideVehicleType,
   splitPathAtFraction,
 } from '../utils/rideRules';
 import {
@@ -38,6 +39,7 @@ import {
 import { CompassWidget } from './CompassWidget';
 import {
   Building2,
+  Car,
   Church,
   Columns3,
   Crown,
@@ -68,6 +70,7 @@ interface RealMapViewProps {
   onSelectStreet: (street: AntiqueStreet) => void;
   activeRide: HistoricalRide | null;
   rideProgress: number;
+  heroVehicle?: RideVehicleType;
   onScrubRideProgress: (t: number) => void;
   rideFollowCamera: boolean;
   onRiderCoordsChange: (coords: LatLngLiteral | null) => void;
@@ -723,6 +726,7 @@ function ActorBadge({
     carriage: { bg: '#e3bb58', border: '#3e2d0b', fg: '#1e1808', label: 'Imperial carriage' },
     boat: { bg: '#1e5270', border: '#8bd1f2', fg: '#e6f7ff', label: 'River vessel' },
     tram: { bg: '#c9342a', border: '#ffffff', fg: '#ffffff', label: 'Vienna tram' },
+    car: { bg: '#a82e24', border: '#ffd2c8', fg: '#ffffff', label: 'Touring car' },
   };
   const style = palette[kind];
 
@@ -745,6 +749,8 @@ function ActorBadge({
         <Ship className={isHero ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
       ) : kind === 'tram' ? (
         <TrainFront className={isHero ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
+      ) : kind === 'car' ? (
+        <Car className={isHero ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
       ) : kind === 'carriage' ? (
         <Crown className={isHero ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
       ) : (
@@ -861,6 +867,7 @@ export function RealMapView({
   onSelectStreet,
   activeRide,
   rideProgress,
+  heroVehicle,
   onScrubRideProgress,
   rideFollowCamera,
   onRiderCoordsChange,
@@ -1175,7 +1182,13 @@ export function RealMapView({
               zIndex={48}
             >
               <ActorBadge
-                kind={activeRide.mode}
+                kind={
+                  heroVehicle === 'horse'
+                    ? 'cavalry'
+                    : heroVehicle === 'ev'
+                      ? 'car'
+                      : (heroVehicle ?? activeRide.mode)
+                }
                 headingDeg={heroRiderSample.headingDeg}
                 isHero
               />

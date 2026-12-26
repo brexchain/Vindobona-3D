@@ -3,10 +3,16 @@ import test from 'node:test';
 import {
   formatRideDistance,
   getActiveRideStop,
+  getAutoVehicleForEra,
   getBuildingById,
+  getDefaultVehicleForRide,
   getRideById,
   getVisibleBuildingsForEra,
   getVisibleStreetsForEra,
+  resolveRideVehicle,
+  RIDE_SPEED_OPTIONS,
+  RIDE_VEHICLE_OPTIONS,
+  sampleWorldPathXZ,
   splitPathAtFraction,
 } from './rideRules';
 
@@ -49,10 +55,44 @@ test('era filters reveal antique streets and buildings historically', () => {
   assert.ok(modernBuildings.includes('b_dc_tower'));
 });
 
-test('building lookup and distance formatting behave as expected', () => {
+test('era vehicle auto-progression runs 100 CE horse to modern electric car with manual override', () => {
+  assert.deepEqual(
+    RIDE_VEHICLE_OPTIONS.map((v) => v.id),
+    ['horse', 'carriage', 'tram', 'ev'],
+  );
+  assert.equal(getAutoVehicleForEra('100'), 'horse');
+  assert.equal(getAutoVehicleForEra('180'), 'carriage');
+  assert.equal(getAutoVehicleForEra('1745'), 'carriage');
+  assert.equal(getAutoVehicleForEra('1870'), 'tram');
+  assert.equal(getAutoVehicleForEra('2026'), 'ev');
+
+  assert.equal(resolveRideVehicle(true, 'ev', '100'), 'horse');
+  assert.equal(resolveRideVehicle(false, 'ev', '100'), 'ev');
+});
+
+test('building lookup, speed options, vehicles, and world path sampling behave as expected', () => {
   const b = getBuildingById('b_schonbrunn');
   assert.ok(b);
   assert.match(b.builtBy, /Maria Theresa/i);
   assert.equal(formatRideDistance(450), '450 m');
   assert.equal(formatRideDistance(5234), '5.23 km');
+
+  assert.deepEqual(
+    RIDE_SPEED_OPTIONS.map((o) => o.value),
+    [0.5, 1, 2, 4],
+  );
+
+  const horseRide = getRideById('roman_frontier');
+  const carriageRide = getRideById('imperial_schonbrunn');
+  const tramRide = getRideById('ringstrasse_grand');
+  const evRide = getRideById('modern_danube_drive');
+  assert.ok(horseRide && carriageRide && tramRide && evRide);
+  assert.equal(getDefaultVehicleForRide(horseRide), 'horse');
+  assert.equal(getDefaultVehicleForRide(carriageRide), 'carriage');
+  assert.equal(getDefaultVehicleForRide(tramRide), 'tram');
+  assert.equal(getDefaultVehicleForRide(evRide), 'ev');
+
+  const wStart = sampleWorldPathXZ(evRide.path, 0);
+  const wEnd = sampleWorldPathXZ(evRide.path, 1);
+  assert.ok(Math.hypot(wEnd.x - wStart.x, wEnd.z - wStart.z) > 10);
 });

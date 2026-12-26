@@ -6,6 +6,11 @@ import {
   formatRideDistance,
   getActiveRideStop,
   getBuildingById,
+  RIDE_SPEED_OPTIONS,
+  RIDE_VEHICLE_OPTIONS,
+  RideCameraView,
+  RideSpeedMultiplier,
+  RideVehicleType,
 } from '../utils/rideRules';
 import {
   formatCoordinates,
@@ -13,15 +18,20 @@ import {
   polylineLengthMeters,
 } from '../utils/geoMath';
 import {
+  Car,
   ChevronLeft,
   ChevronRight,
   Compass,
+  Crown,
+  Eye,
+  Gauge,
   Landmark,
   Pause,
   Play,
   RotateCcw,
   Route,
   Signpost,
+  Video,
   X,
 } from 'lucide-react';
 
@@ -37,6 +47,15 @@ interface RidePlayerPanelProps {
   onRestart: () => void;
   followCamera: boolean;
   onToggleFollow: () => void;
+  vehicle: RideVehicleType;
+  vehicleAutoByEra: boolean;
+  onToggleVehicleAuto: () => void;
+  onChangeVehicle: (vehicle: RideVehicleType) => void;
+  speed: RideSpeedMultiplier;
+  onChangeSpeed: (speed: RideSpeedMultiplier) => void;
+  cameraView: RideCameraView;
+  onChangeCameraView: (view: RideCameraView) => void;
+  showCameraViewSwitch?: boolean;
   riderCoords: LatLngLiteral | null;
   onInspectBuilding: (buildingId: string) => void;
   quotaExceeded?: boolean;
@@ -54,6 +73,15 @@ export function RidePlayerPanel({
   onRestart,
   followCamera,
   onToggleFollow,
+  vehicle,
+  vehicleAutoByEra,
+  onToggleVehicleAuto,
+  onChangeVehicle,
+  speed,
+  onChangeSpeed,
+  cameraView,
+  onChangeCameraView,
+  showCameraViewSwitch = true,
   riderCoords,
   onInspectBuilding,
   quotaExceeded = false,
@@ -70,7 +98,8 @@ export function RidePlayerPanel({
   return (
     <aside
       aria-label="Guided historical street rides"
-      className={`pointer-events-auto fixed left-5 z-30 flex max-h-[calc(100vh-348px)] w-[min(368px,calc(100vw-2.5rem))] flex-col overflow-hidden rounded-xl border border-[#d8b154]/35 shadow-2xl md:left-7 ${
+      data-testid="ride-player-panel"
+      className={`pointer-events-auto fixed left-5 z-30 flex max-h-[calc(100vh-410px)] w-[min(372px,calc(100vw-2.5rem))] flex-col overflow-hidden rounded-xl border border-[#d8b154]/35 shadow-2xl md:left-7 ${
         quotaExceeded ? 'top-[202px]' : 'top-[162px]'
       }`}
       style={{ backgroundColor: 'rgba(15, 20, 26, 0.94)' }}
@@ -83,7 +112,7 @@ export function RidePlayerPanel({
             className="text-base font-semibold leading-none text-[#f4f1ea]"
             style={{ fontFamily: 'var(--font-display)' }}
           >
-            Guided Street Rides
+            3D Vienna Street Rides
           </h2>
         </div>
         <button
@@ -98,7 +127,7 @@ export function RidePlayerPanel({
 
       {/* Scrollable Body */}
       <div className="chronicle-scroll flex-1 overflow-y-auto px-3.5 py-2.5">
-        {/* Ride Selector Pills */}
+        {/* Route Selector */}
         <div className="grid grid-cols-2 gap-1.5">
           {HISTORICAL_RIDES.map((ride) => {
             const selected = activeRide?.id === ride.id;
@@ -122,6 +151,141 @@ export function RidePlayerPanel({
               </button>
             );
           })}
+        </div>
+
+        {/* Vehicle & Speed & Camera Options */}
+        <div className="mt-2.5 grid gap-2 border-t border-white/10 pt-2.5">
+          {/* Vehicle Progression Selector (Auto by Era + 4 Manual Overrides) */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10.5px] font-medium text-[#f4f1ea]/65">
+                Historical Transport
+              </span>
+              <button
+                type="button"
+                onClick={onToggleVehicleAuto}
+                aria-pressed={vehicleAutoByEra}
+                className={`inline-flex h-5 items-center rounded border px-1.5 text-[10px] font-medium transition-colors ${
+                  vehicleAutoByEra
+                    ? 'border-[#d8b154]/65 bg-[#d8b154]/16 text-[#f5df9c]'
+                    : 'border-white/14 text-[#f4f1ea]/65 hover:text-[#f4f1ea]'
+                }`}
+                title="Automatically upgrade vehicle per century (100 CE Horse → Carriage → Tram → Electric EV)"
+              >
+                {vehicleAutoByEra ? 'Auto by Era · On' : 'Manual Override'}
+              </button>
+            </div>
+            <div
+              role="group"
+              aria-label="Choose ride vehicle"
+              className="grid grid-cols-4 gap-1 rounded-md border border-white/12 p-0.5"
+              style={{ backgroundColor: 'rgba(10, 14, 19, 0.72)' }}
+            >
+              {RIDE_VEHICLE_OPTIONS.map((opt) => {
+                const selected = vehicle === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => onChangeVehicle(opt.id)}
+                    aria-pressed={selected}
+                    title={`${opt.label} (${opt.eraTag})`}
+                    className={`flex flex-col items-center justify-center rounded py-1 text-center transition-colors ${
+                      selected
+                        ? 'bg-[#d8b154] text-[#13181e]'
+                        : 'text-[#f4f1ea]/75 hover:bg-white/6 hover:text-[#f4f1ea]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1 text-[10px] font-semibold leading-tight">
+                      {opt.id === 'ev' && <Car className="h-2.5 w-2.5 shrink-0" />}
+                      {opt.id === 'carriage' && <Crown className="h-2.5 w-2.5 shrink-0" />}
+                      <span className="truncate">{opt.label}</span>
+                    </span>
+                    <span
+                      className={`font-mono text-[9px] leading-tight tabular-nums ${
+                        selected ? 'text-[#13181e]/75' : 'text-[#f4f1ea]/48'
+                      }`}
+                    >
+                      {opt.eraTag}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Speed Options */}
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[#f4f1ea]/65">
+              <Gauge className="h-3 w-3 text-[#d8b154]" />
+              <span>Speed</span>
+            </span>
+            <div
+              role="group"
+              aria-label="Ride speed options"
+              className="inline-flex items-center gap-1"
+            >
+              {RIDE_SPEED_OPTIONS.map((opt) => {
+                const active = speed === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => onChangeSpeed(opt.value)}
+                    aria-pressed={active}
+                    title={`${opt.paceName} (${opt.label})`}
+                    className={`inline-flex h-6 items-center rounded border px-2 font-mono text-[10.5px] font-semibold tabular-nums transition-colors ${
+                      active
+                        ? 'border-[#d8b154] bg-[#d8b154] text-[#13181e]'
+                        : 'border-white/12 text-[#f4f1ea]/75 hover:border-white/30 hover:text-[#f4f1ea]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* 3D Camera Perspective */}
+          {showCameraViewSwitch && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10.5px] font-medium text-[#f4f1ea]/65">3D View</span>
+              <div
+                role="group"
+                aria-label="3D ride camera angle"
+                className="inline-flex items-center gap-1 rounded-md border border-white/12 p-0.5"
+                style={{ backgroundColor: 'rgba(10, 14, 19, 0.72)' }}
+              >
+                <button
+                  type="button"
+                  onClick={() => onChangeCameraView('inside')}
+                  aria-pressed={cameraView === 'inside'}
+                  className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[10.5px] font-medium transition-colors ${
+                    cameraView === 'inside'
+                      ? 'bg-[#7fc7e3] text-[#13181e]'
+                      : 'text-[#f4f1ea]/75 hover:text-[#f4f1ea]'
+                  }`}
+                >
+                  <Eye className="h-3 w-3" />
+                  <span>Inside</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeCameraView('chase')}
+                  aria-pressed={cameraView === 'chase'}
+                  className={`inline-flex h-6 items-center gap-1 rounded px-2 text-[10.5px] font-medium transition-colors ${
+                    cameraView === 'chase'
+                      ? 'bg-[#7fc7e3] text-[#13181e]'
+                      : 'text-[#f4f1ea]/75 hover:text-[#f4f1ea]'
+                  }`}
+                >
+                  <Video className="h-3 w-3" />
+                  <span>Chase</span>
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Active Ride Controls & Narrative */}
@@ -234,7 +398,7 @@ export function RidePlayerPanel({
                     ? 'border-[#d8b154]/70 bg-[#d8b154]/14 text-[#d8b154]'
                     : 'border-white/12 text-[#f4f1ea]/68 hover:text-[#f4f1ea]'
                 }`}
-                title="Automatically follow the rider on the map"
+                title="Automatically follow the vehicle along Vienna streets"
               >
                 <Compass className="h-3 w-3" />
                 <span>Follow</span>

@@ -20,11 +20,33 @@ import {
   isEraAtLeast,
 } from './utils/historyRules';
 import {
+  getActiveRideStop,
+  getAutoVehicleForEra,
   getBuildingById,
   getStreetById,
+  resolveRideVehicle,
+  RideCameraView,
+  RideSpeedMultiplier,
+  RideVehicleType,
 } from './utils/rideRules';
+import {
+  formatTriangleCount,
+  TERRAIN_LOD_TIERS,
+  TerrainLodTier,
+} from './utils/terrainLodRules';
+import {
+  appendUniqueChatMessages,
+  buildEraChatMessages,
+  buildEraSecondaryFactMessage,
+  buildRideStopChatMessage,
+  ChatMessage,
+} from './utils/chatFeedRules';
 import { formatCoordinates, LatLngLiteral, samplePolylineAtFraction } from './utils/geoMath';
-import { cameraDistanceToMapZoom, worldXZToLatLng } from './utils/dioramaGeoSync';
+import {
+  cameraDistanceToMapZoom,
+  latLngToWorldXZ,
+  worldXZToLatLng,
+} from './utils/dioramaGeoSync';
 import { ProjectedLabel, ViennaScene } from './scene/ViennaScene';
 import { AtlasViewMode, TopHeader } from './components/TopHeader';
 import { TimelineDock } from './components/TimelineDock';
@@ -34,6 +56,7 @@ import { RidePlayerPanel } from './components/RidePlayerPanel';
 import { RealMapView } from './components/RealMapView';
 import { BackdropMapStyle, DioramaBackdropMap } from './components/DioramaBackdropMap';
 import { CompassWidget } from './components/CompassWidget';
+import { TourChatFeed } from './components/TourChatFeed';
 import { Map as MapIcon, Mountain, Satellite } from 'lucide-react';
 
 const LANDMARK_TO_BUILDING: Record<string, string> = {
@@ -47,7 +70,9 @@ export default function App() {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const sceneRef = useRef<ViennaScene | null>(null);
   const labelElsRef = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const lastPostedRideStopRef = useRef<string | null>(null);
 
+  const [streetMapDataEnabled, setStreetMapDataEnabled] = useState(false);
   const [viewMode, setViewMode] = useState<AtlasViewMode>('3d');
   const [mapStyle, setMapStyle] = useState<BackdropMapStyle>('terrain');
   const [mapBaseOpacity, setMapBaseOpacity] = useState(0.24);
@@ -75,11 +100,24 @@ export default function App() {
   const [rideProgress, setRideProgress] = useState(0);
   const [ridePlaying, setRidePlaying] = useState(false);
   const [rideFollowCamera, setRideFollowCamera] = useState(true);
+  const [rideVehicleAuto, setRideVehicleAuto] = useState(true);
+  const [manualRideVehicle, setManualRideVehicle] = useState<RideVehicleType>('horse');
+  const [rideSpeed, setRideSpeed] = useState<RideSpeedMultiplier>(1);
+  const [rideCameraView, setRideCameraView] = useState<RideCameraView>('inside');
   const [riderCoords, setRiderCoords] = useState<LatLngLiteral | null>(null);
+  const [activeLodTier, setActiveLodTier] = useState<TerrainLodTier>(TERRAIN_LOD_TIERS[0]);
+
+  const rideVehicle = useMemo(
+    () => resolveRideVehicle(rideVehicleAuto, manualRideVehicle, activeEra),
+    [rideVehicleAuto, manualRideVehicle, activeEra],
+  );
 
   const [showLabels, setShowLabels] = useState(true);
   const [animationPaused, setAnimationPaused] = useState(false);
-  const [autoTourActive, setAutoTourActive] = useState(false);
+  const [autoTourActive, setAutoTourActive] = useState(true);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() =>
+    buildEraChatMessages('100'),
+  );
   const [hudHidden, setHudHidden] = useState(false);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(false);
@@ -98,6 +136,11 @@ export default function App() {
   const selectedStreetId =
     selection?.type === 'street' ? selection.data.id : null;
 
+  const pushChatMessages = useCallback((incoming: ChatMessage[]) => {
+    if (incoming.length === 0) return;
+    setChatMessages((prev) => appendUniqueChatMessages(prev, incoming, 24));
+  }, []);
+
   // Listen for Case A Demo Key quota exhaustion events dispatched from main.tsx
   useEffect(() => {
     const onQuotaExceeded = () => setQuotaExceeded(true);
@@ -105,25 +148,48 @@ export default function App() {
     return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
   }, []);
 
-  // Advance active guided ride smoothly along antique streets
+  // Advance active street ride smoothly at chosen speed multiplier
   useEffect(() => {
-    if (!ridePlaying || !activeRide || animationPaused) return;
+    if (!ridePanelOpen || !ridePlaying || !activeRide || animationPaused) return;
     let lastTime = performance.now();
     const id = window.setInterval(() => {
       const now = performance.now();
       const dt = Math.min(0.25, (now - lastTime) / 1000);
       lastTime = now;
       setRideProgress((prev) => {
-        const next = prev + dt / activeRide.durationSeconds;
+        const next = prev + (dt * rideSpeed) / activeRide.durationSeconds;
         if (next >= 1) {
           setRidePlaying(false);
           return 1;
         }
         return next;
       });
-    }, 100);
+    }, 60);
     return () => window.clearInterval(id);
-  }, [ridePlaying, activeRide, animationPaused]);
+  }, [ridePanelOpen, ridePlaying, activeRide, animationPaused, rideSpeed]);
+
+  // Keep WGS84 rider coordinates updated in 3D mode and dispatch ride-stop chatboxes
+  useEffect(() => {
+    if (!ridePanelOpen || !activeRide) {
+      lastPostedRideStopRef.current = null;
+      if (viewMode === '3d') {
+        setRiderCoords(null);
+      }
+      return;
+    }
+
+    if (viewMode === '3d') {
+      const sample = samplePolylineAtFraction(activeRide.path, rideProgress);
+      setRiderCoords(sample.position);
+    }
+
+    const { index, stop } = getActiveRideStop(activeRide, rideProgress);
+    const stopKey = `${activeRide.id}_${stop.id}_${rideVehicle}`;
+    if (lastPostedRideStopRef.current !== stopKey) {
+      lastPostedRideStopRef.current = stopKey;
+      pushChatMessages([buildRideStopChatMessage(activeRide, index, stop, rideVehicle)]);
+    }
+  }, [ridePanelOpen, activeRide, rideProgress, rideVehicle, viewMode, pushChatMessages]);
 
   const applyProjectedLabels = useCallback((labels: ProjectedLabel[]) => {
     for (const lbl of labels) {
@@ -153,6 +219,7 @@ export default function App() {
         {
           onLabelsProjected: applyProjectedLabels,
           onWebglError: (msg) => setWebglError(msg),
+          onLodChange: (tier) => setActiveLodTier(tier),
           onCameraTargetChange: (tx, tz, dist, headingDeg, tiltDeg, vh) => {
             setBackdropCenter(worldXZToLatLng(tx, tz));
             setBackdropZoom(cameraDistanceToMapZoom(dist, vh));
@@ -160,9 +227,9 @@ export default function App() {
             setBackdropTilt(tiltDeg);
           },
         },
-        { transparentOverlay: true },
+        { transparentOverlay: streetMapDataEnabled },
       );
-      scene.setEra(activeEra);
+      scene.setEra(activeEra, true);
       scene.setAnimationPaused(animationPaused);
       const preset = getCameraPresetById(activeFocus);
       scene.focusCamera(preset.position, preset.target, true);
@@ -181,6 +248,11 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewMode, applyProjectedLabels]);
 
+  // Dynamically toggle transparent Google Maps overlay vs opaque 3D terrain without recreating WebGL
+  useEffect(() => {
+    sceneRef.current?.setBackdropEnabled(streetMapDataEnabled);
+  }, [streetMapDataEnabled]);
+
   // Sync era changes to the 3D scene and document metadata
   useEffect(() => {
     sceneRef.current?.setEra(activeEra);
@@ -192,16 +264,54 @@ export default function App() {
     sceneRef.current?.setAnimationPaused(animationPaused);
   }, [animationPaused]);
 
-  const handleSelectEra = useCallback((eraId: EraId, focusOverride?: CameraFocusId) => {
-    setActiveEra(eraId);
-    const era = getEraById(eraId);
-    const nextFocus = focusOverride ?? era.recommendedFocus;
-    setActiveFocus(nextFocus);
-    setFocusTrigger((prev) => prev + 1);
-    const preset = getCameraPresetById(nextFocus);
-    sceneRef.current?.focusCamera(preset.position, preset.target);
-    setSelection(null);
-  }, []);
+  // Sync 3D street-ride carriage/car, speed, and camera vantage cleanly into Three.js
+  useEffect(() => {
+    if (viewMode !== '3d' || !sceneRef.current) return;
+    sceneRef.current.setRideState({
+      activeRide: ridePanelOpen ? activeRide : null,
+      progress: rideProgress,
+      playing: ridePlaying,
+      vehicle: rideVehicle,
+      speed: rideSpeed,
+      cameraView: rideCameraView,
+      followCamera: rideFollowCamera && ridePanelOpen && Boolean(activeRide),
+    });
+  }, [
+    viewMode,
+    ridePanelOpen,
+    activeRide,
+    rideProgress,
+    ridePlaying,
+    rideVehicle,
+    rideSpeed,
+    rideCameraView,
+    rideFollowCamera,
+  ]);
+
+  const handleToggleStreetMapData = useCallback(() => {
+    setStreetMapDataEnabled((prev) => {
+      const next = !prev;
+      if (!next && viewMode === 'map') {
+        setViewMode('3d');
+      }
+      return next;
+    });
+  }, [viewMode]);
+
+  const handleSelectEra = useCallback(
+    (eraId: EraId, focusOverride?: CameraFocusId) => {
+      setActiveEra(eraId);
+      const era = getEraById(eraId);
+      const nextFocus = focusOverride ?? era.recommendedFocus;
+      setActiveFocus(nextFocus);
+      setFocusTrigger((prev) => prev + 1);
+      const preset = getCameraPresetById(nextFocus);
+      sceneRef.current?.focusCamera(preset.position, preset.target);
+      setSelection(null);
+      pushChatMessages(buildEraChatMessages(eraId));
+    },
+    [pushChatMessages],
+  );
 
   const handleSelectFocus = useCallback((focusId: CameraFocusId) => {
     setActiveFocus(focusId);
@@ -211,6 +321,7 @@ export default function App() {
   }, []);
 
   const handleSelectLandmark = useCallback((lm: LandmarkRecord) => {
+    setRidePlaying(false);
     setRidePanelOpen(false);
     setChronicleOpen(false);
     const matchingBuildingId = LANDMARK_TO_BUILDING[lm.id];
@@ -224,28 +335,31 @@ export default function App() {
   }, []);
 
   const handleSelectBuilding = useCallback((building: HistoricBuilding) => {
+    setRidePlaying(false);
     setRidePanelOpen(false);
     setChronicleOpen(false);
     setSelection({ type: 'building', data: building });
   }, []);
 
   const handleSelectStreet = useCallback((street: AntiqueStreet) => {
+    setRidePlaying(false);
     setRidePanelOpen(false);
     setChronicleOpen(false);
     setSelection({ type: 'street', data: street });
   }, []);
 
   const handleSelectRide = useCallback((ride: HistoricalRide) => {
-    setViewMode('map');
     setAutoTourActive(false);
     setChronicleOpen(false);
     setSelection(null);
     setActiveEra(ride.eraId);
     setActiveRide(ride);
+    setManualRideVehicle(getAutoVehicleForEra(ride.eraId));
     setRideProgress(0);
     setRidePlaying(true);
     setRideFollowCamera(true);
     setRidePanelOpen(true);
+    lastPostedRideStopRef.current = null;
     const startPos = samplePolylineAtFraction(ride.path, 0).position;
     setMapFocusTarget({
       coords: startPos,
@@ -259,19 +373,28 @@ export default function App() {
     setSelection(null);
     setRidePanelOpen((prev) => {
       const opening = !prev;
-      if (opening && !activeRide) {
-        const defaultRide = HISTORICAL_RIDES[0];
-        setActiveRide(defaultRide);
-        setActiveEra(defaultRide.eraId);
-        setRideProgress(0);
+      if (opening) {
+        setAutoTourActive(false);
+        if (!activeRide) {
+          const defaultRide = HISTORICAL_RIDES[0];
+          setActiveRide(defaultRide);
+          setActiveEra(defaultRide.eraId);
+          setManualRideVehicle(getAutoVehicleForEra(defaultRide.eraId));
+          setRideProgress(0);
+          setRidePlaying(true);
+          setRideFollowCamera(true);
+          lastPostedRideStopRef.current = null;
+          const startPos = samplePolylineAtFraction(defaultRide.path, 0).position;
+          setMapFocusTarget({
+            coords: startPos,
+            zoom: defaultRide.stops[0]?.zoom ?? 15.6,
+            trigger: Date.now(),
+          });
+        } else {
+          setRideFollowCamera(true);
+        }
+      } else {
         setRidePlaying(false);
-        setViewMode('map');
-        const startPos = samplePolylineAtFraction(defaultRide.path, 0).position;
-        setMapFocusTarget({
-          coords: startPos,
-          zoom: defaultRide.stops[0]?.zoom ?? 15.6,
-          trigger: Date.now(),
-        });
       }
       return opening;
     });
@@ -281,58 +404,87 @@ export default function App() {
     (buildingId: string) => {
       const b = getBuildingById(buildingId);
       if (!b) return;
-      setViewMode('map');
+      setAutoTourActive(false);
       setChronicleOpen(false);
+      setRidePlaying(false);
       setRidePanelOpen(false);
       if (!isEraAtLeast(activeEra, b.eraFirstVisible)) {
         setActiveEra(b.eraFirstVisible);
       }
       setSelection({ type: 'building', data: b });
-      setMapFocusTarget({ coords: b.coords, zoom: 16, trigger: Date.now() });
+      if (viewMode === '3d') {
+        const w = latLngToWorldXZ(b.coords.lat, b.coords.lng);
+        sceneRef.current?.focusCamera([w.x + 12, 18, w.z + 16], [w.x, 1.5, w.z]);
+      } else {
+        setMapFocusTarget({ coords: b.coords, zoom: 16, trigger: Date.now() });
+      }
     },
-    [activeEra],
+    [activeEra, viewMode],
   );
 
   const handleFocusStreetById = useCallback(
     (streetId: string) => {
       const st = getStreetById(streetId);
       if (!st) return;
-      setViewMode('map');
+      setAutoTourActive(false);
       setChronicleOpen(false);
+      setRidePlaying(false);
       setRidePanelOpen(false);
       if (!isEraAtLeast(activeEra, st.eraFirstVisible)) {
         setActiveEra(st.eraFirstVisible);
       }
       setSelection({ type: 'street', data: st });
       const mid = samplePolylineAtFraction(st.path, 0.5).position;
-      setMapFocusTarget({ coords: mid, zoom: 15.8, trigger: Date.now() });
+      if (viewMode === '3d') {
+        const w = latLngToWorldXZ(mid.lat, mid.lng);
+        sceneRef.current?.focusCamera([w.x + 10, 22, w.z + 18], [w.x, 1.2, w.z]);
+      } else {
+        setMapFocusTarget({ coords: mid, zoom: 15.8, trigger: Date.now() });
+      }
     },
-    [activeEra],
+    [activeEra, viewMode],
   );
 
   const handleJumpFromChronicle = useCallback(
     (eraId: EraId, focus?: CameraFocusId) => {
+      setAutoTourActive(false);
       handleSelectEra(eraId, focus);
     },
     [handleSelectEra],
   );
 
-  // Auto-tour advances smoothly through the centuries
+  // Auto-tour advances smoothly through centuries while dispatching story & hidden-fact chatboxes
   useEffect(() => {
-    if (!autoTourActive) return;
-    const timer = window.setInterval(() => {
-      setActiveEra((prev) => {
-        const next = getNextTourEraId(prev);
-        const era = getEraById(next);
-        setActiveFocus(era.recommendedFocus);
-        setFocusTrigger((n) => n + 1);
-        const preset = getCameraPresetById(era.recommendedFocus);
-        sceneRef.current?.focusCamera(preset.position, preset.target);
-        return next;
-      });
-    }, 6000);
-    return () => window.clearInterval(timer);
-  }, [autoTourActive]);
+    if (!autoTourActive || animationPaused || ridePanelOpen || chronicleOpen) return;
+
+    const midFactTimer = window.setTimeout(() => {
+      const extra = buildEraSecondaryFactMessage(activeEra);
+      if (extra) pushChatMessages([extra]);
+    }, 3200);
+
+    const advanceTimer = window.setTimeout(() => {
+      const next = getNextTourEraId(activeEra);
+      const era = getEraById(next);
+      setActiveEra(next);
+      setActiveFocus(era.recommendedFocus);
+      setFocusTrigger((n) => n + 1);
+      const preset = getCameraPresetById(era.recommendedFocus);
+      sceneRef.current?.focusCamera(preset.position, preset.target);
+      pushChatMessages(buildEraChatMessages(next));
+    }, 7000);
+
+    return () => {
+      window.clearTimeout(midFactTimer);
+      window.clearTimeout(advanceTimer);
+    };
+  }, [
+    autoTourActive,
+    animationPaused,
+    ridePanelOpen,
+    chronicleOpen,
+    activeEra,
+    pushChatMessages,
+  ]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -341,13 +493,16 @@ export default function App() {
         return;
       }
       if (e.key === 'ArrowRight') {
+        setAutoTourActive(false);
         handleSelectEra(getAdjacentEraId(activeEra, 1));
       } else if (e.key === 'ArrowLeft') {
+        setAutoTourActive(false);
         handleSelectEra(getAdjacentEraId(activeEra, -1));
       } else if (e.key === 'h' || e.key === 'H') {
         setHudHidden((prev) => !prev);
       } else if (e.key === 'Escape') {
         setChronicleOpen(false);
+        setRidePlaying(false);
         setRidePanelOpen(false);
         setSelection(null);
       }
@@ -355,6 +510,8 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeEra, handleSelectEra]);
+
+  const effectiveCoords = riderCoords ?? backdropCenter;
 
   return (
     <main className="relative h-screen w-screen overflow-hidden bg-[#121820]">
@@ -376,8 +533,8 @@ export default function App() {
         </div>
       )}
 
-      {/* Primary View: 3D Diorama transparently overlaid over dimmed Terrain Map OR 2D Street Map */}
-      {viewMode === 'map' ? (
+      {/* Primary View: 3D Diorama (pure 3D terrain on load; or transparent over Google Maps when Street map data is checked) */}
+      {streetMapDataEnabled && viewMode === 'map' ? (
         <div className="absolute inset-0 z-0 h-full w-full">
           <RealMapView
             activeEra={activeEra}
@@ -392,6 +549,7 @@ export default function App() {
             onSelectStreet={handleSelectStreet}
             activeRide={ridePanelOpen ? activeRide : null}
             rideProgress={rideProgress}
+            heroVehicle={rideVehicle}
             onScrubRideProgress={(t) => {
               setRideProgress(t);
               setRidePlaying(false);
@@ -417,116 +575,144 @@ export default function App() {
         </div>
       ) : (
         <>
-          {/* Dimmed, transparent Google Maps terrain orientation layer behind 3D Diorama */}
-          <div className="pointer-events-none absolute inset-0 z-0 h-full w-full">
-            <DioramaBackdropMap
-              center={backdropCenter}
-              zoom={backdropZoom}
-              heading={backdropHeading}
-              tilt={backdropTilt}
-              mapStyle={mapStyle}
-              mapBaseOpacity={mapBaseOpacity}
-            />
-          </div>
+          {/* Optional Google Maps Terrain Orientation Backdrop (only mounted when Street map data checkbox is checked) */}
+          {streetMapDataEnabled && (
+            <div className="pointer-events-none absolute inset-0 z-0 h-full w-full">
+              <DioramaBackdropMap
+                center={backdropCenter}
+                zoom={backdropZoom}
+                heading={backdropHeading}
+                tilt={backdropTilt}
+                mapStyle={mapStyle}
+                mapBaseOpacity={mapBaseOpacity}
+              />
+            </div>
+          )}
 
-          {/* Transparent Three.js 3D Diorama floating directly over the dimmed terrain */}
+          {/* Three.js 3D Vienna Historical Diorama */}
           <div ref={mountRef} className="absolute inset-0 z-[5] h-full w-full" />
 
-          {/* Secondary Terrain Backdrop Controls + WGS84 readout in 3D Diorama mode */}
-          {!hudHidden && (
-            <>
-              <div
-                className={`pointer-events-auto fixed right-5 z-20 flex items-center gap-2 rounded-lg border border-white/10 px-2 py-1 shadow-md md:right-7 ${
-                  quotaExceeded ? 'top-[108px] md:top-[112px]' : 'top-[70px] md:top-[72px]'
-                }`}
-                style={{ backgroundColor: 'rgba(15, 20, 26, 0.78)' }}
-                role="group"
-                aria-label="Secondary background map controls"
-              >
-                <label className="inline-flex items-center gap-2 pl-1 text-[10.5px] text-[#f4f1ea]/70">
-                  <span className="whitespace-nowrap">Backdrop</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={100}
-                    value={Math.round(mapBaseOpacity * 100)}
-                    aria-label="Terrain backdrop opacity percentage"
-                    onChange={(e) => setMapBaseOpacity(Number(e.target.value) / 100)}
-                    className="h-1 w-16 cursor-pointer appearance-none rounded-full bg-white/18 accent-[#b7b1a4]"
-                  />
-                  <span className="w-8 text-right font-mono text-[10px] text-[#f4f1ea]/80 tabular-nums">
-                    {Math.round(mapBaseOpacity * 100)}%
-                  </span>
-                </label>
+          {/* Secondary Terrain Backdrop Controls (visible only when Street map data is enabled) */}
+          {!hudHidden && streetMapDataEnabled && (
+            <div
+              className={`pointer-events-auto fixed right-5 z-20 flex items-center gap-2 rounded-lg border border-white/10 px-2 py-1 shadow-md md:right-7 ${
+                quotaExceeded ? 'top-[108px] md:top-[112px]' : 'top-[70px] md:top-[72px]'
+              }`}
+              style={{ backgroundColor: 'rgba(15, 20, 26, 0.78)' }}
+              role="group"
+              aria-label="Secondary background map controls"
+            >
+              <label className="inline-flex items-center gap-2 pl-1 text-[10.5px] text-[#f4f1ea]/70">
+                <span className="whitespace-nowrap">Backdrop</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(mapBaseOpacity * 100)}
+                  aria-label="Terrain backdrop opacity percentage"
+                  onChange={(e) => setMapBaseOpacity(Number(e.target.value) / 100)}
+                  className="h-1 w-16 cursor-pointer appearance-none rounded-full bg-white/18 accent-[#b7b1a4]"
+                />
+                <span className="w-8 text-right font-mono text-[10px] text-[#f4f1ea]/80 tabular-nums">
+                  {Math.round(mapBaseOpacity * 100)}%
+                </span>
+              </label>
 
-                <div className="hidden h-4 w-px bg-white/12 sm:block" />
+              <div className="hidden h-4 w-px bg-white/12 sm:block" />
 
-                <div className="hidden items-center gap-0.5 sm:flex">
-                  {(
-                    [
-                      { id: 'terrain', label: 'Terrain', icon: Mountain },
-                      { id: 'hybrid', label: 'Sat', icon: Satellite },
-                      { id: 'roadmap', label: 'Streets', icon: MapIcon },
-                    ] as const
-                  ).map(({ id, label, icon: Icon }) => {
-                    const active = mapStyle === id;
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => setMapStyle(id)}
-                        aria-pressed={active}
-                        className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[10.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d8b154] ${
-                          active
-                            ? 'bg-white/14 text-[#f4f1ea]'
-                            : 'text-[#f4f1ea]/55 hover:bg-white/6 hover:text-[#f4f1ea]/85'
-                        }`}
-                      >
-                        <Icon className="h-3 w-3" />
-                        <span>{label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+              <div className="hidden items-center gap-0.5 sm:flex">
+                {(
+                  [
+                    { id: 'terrain', label: 'Terrain', icon: Mountain },
+                    { id: 'hybrid', label: 'Sat', icon: Satellite },
+                    { id: 'roadmap', label: 'Streets', icon: MapIcon },
+                  ] as const
+                ).map(({ id, label, icon: Icon }) => {
+                  const active = mapStyle === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setMapStyle(id)}
+                      aria-pressed={active}
+                      className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[10.5px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#d8b154] ${
+                        active
+                          ? 'bg-white/14 text-[#f4f1ea]'
+                          : 'text-[#f4f1ea]/55 hover:bg-white/6 hover:text-[#f4f1ea]/85'
+                      }`}
+                    >
+                      <Icon className="h-3 w-3" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
               </div>
+            </div>
+          )}
 
-              {!chronicleOpen && (
+          {/* Bottom WGS84 Coordinate Readout & Interactive Compass */}
+          {!hudHidden && !chronicleOpen && (
+            <div className="pointer-events-none fixed bottom-[188px] left-5 right-5 z-20 flex flex-wrap items-end justify-between gap-2 md:bottom-[196px] md:left-7 md:right-7">
+              {!ridePanelOpen ? (
                 <div
-                  className="pointer-events-none fixed bottom-[188px] left-5 right-5 z-20 flex flex-wrap items-end justify-between gap-2 md:bottom-[196px] md:left-7 md:right-7"
+                  className="pointer-events-auto inline-flex items-center gap-2 rounded-lg border border-white/12 px-3 py-1.5 font-mono text-[11px] text-[#f4f1ea] shadow-md tabular-nums"
+                  style={{ backgroundColor: 'rgba(15, 20, 26, 0.84)' }}
+                  aria-label="Current WGS84 diorama center coordinates and active mesh detail"
                 >
-                  <div
-                    className="pointer-events-auto inline-flex items-center gap-2 rounded-lg border border-white/12 px-3 py-1.5 font-mono text-[11px] text-[#f4f1ea] shadow-md tabular-nums"
-                    style={{ backgroundColor: 'rgba(15, 20, 26, 0.84)' }}
-                    aria-label="Current WGS84 diorama center coordinates"
+                  <span className="text-[#d8b154]">Center</span>
+                  <span className="text-[#f4f1ea]/92">
+                    {formatCoordinates(effectiveCoords.lat, effectiveCoords.lng)}
+                  </span>
+                  <span aria-hidden="true" className="hidden text-white/25 sm:inline">
+                    ·
+                  </span>
+                  <span
+                    data-testid="terrain-lod-readout"
+                    className="hidden text-[#7fc7e3] sm:inline"
                   >
-                    <span className="text-[#d8b154]">Center</span>
-                    <span className="text-[#f4f1ea]/92">
-                      {formatCoordinates(backdropCenter.lat, backdropCenter.lng)}
-                    </span>
-                    <span aria-hidden="true" className="hidden text-white/25 sm:inline">
-                      ·
-                    </span>
-                    <span className="hidden text-[#f4f1ea]/55 sm:inline">WGS84</span>
-                  </div>
-
-                  <CompassWidget
-                    headingDeg={backdropHeading}
-                    tiltDeg={backdropTilt}
-                    onChangeHeading={(deg) => sceneRef.current?.setHeading(deg)}
-                    onResetNorth={() => sceneRef.current?.snapToNorth()}
-                    onToggleTilt={() =>
-                      sceneRef.current?.setTilt(backdropTilt < 24 ? 44 : 16)
-                    }
-                    onZoomIn={() => sceneRef.current?.zoomByFactor(0.74)}
-                    onZoomOut={() => sceneRef.current?.zoomByFactor(1.38)}
-                    onWideOverview={() => {
-                      setActiveFocus('overview');
-                      sceneRef.current?.focusCamera([-4, 155, 138], [-4, 1, -2]);
-                    }}
-                  />
+                    {activeLodTier.shortLabel}
+                  </span>
+                  <span aria-hidden="true" className="hidden text-white/25 md:inline">
+                    ·
+                  </span>
+                  <span className="hidden text-[#f4f1ea]/55 md:inline">
+                    {formatTriangleCount(activeLodTier.triangleCount)}
+                  </span>
                 </div>
+              ) : (
+                <div />
               )}
-            </>
+
+              <CompassWidget
+                headingDeg={backdropHeading}
+                tiltDeg={backdropTilt}
+                onChangeHeading={(deg) => {
+                  setRideFollowCamera(false);
+                  sceneRef.current?.setHeading(deg);
+                }}
+                onResetNorth={() => {
+                  setRideFollowCamera(false);
+                  sceneRef.current?.snapToNorth();
+                }}
+                onToggleTilt={() => {
+                  setRideFollowCamera(false);
+                  sceneRef.current?.setTilt(backdropTilt < 24 ? 44 : 16);
+                }}
+                onZoomIn={() => {
+                  setRideFollowCamera(false);
+                  sceneRef.current?.zoomByFactor(0.74);
+                }}
+                onZoomOut={() => {
+                  setRideFollowCamera(false);
+                  sceneRef.current?.zoomByFactor(1.38);
+                }}
+                onWideOverview={() => {
+                  setRideFollowCamera(false);
+                  setActiveFocus('overview');
+                  sceneRef.current?.focusCamera([-4, 155, 138], [-4, 1, -2]);
+                }}
+              />
+            </div>
           )}
 
           {webglError && (
@@ -597,11 +783,9 @@ export default function App() {
         onChangeViewMode={(nextMode) => {
           setViewMode(nextMode);
           setFocusTrigger((n) => n + 1);
-          if (nextMode === '3d') {
-            setRidePlaying(false);
-            setRidePanelOpen(false);
-          }
         }}
+        streetMapDataEnabled={streetMapDataEnabled}
+        onToggleStreetMapData={handleToggleStreetMapData}
         showLabels={showLabels}
         onToggleLabels={() => setShowLabels((prev) => !prev)}
         animationPaused={animationPaused}
@@ -610,10 +794,22 @@ export default function App() {
         quotaExceeded={quotaExceeded}
       />
 
-      {/* Guided Historical Street Ride Player */}
+      {/* Live Auto Tour & 3D Ride Historical Chatboxes */}
+      {!hudHidden && !chronicleOpen && (
+        <TourChatFeed
+          messages={chatMessages}
+          autoTourActive={autoTourActive}
+          isRiding={ridePanelOpen && Boolean(activeRide)}
+          dockSide={ridePanelOpen ? 'right' : 'left'}
+          quotaExceeded={quotaExceeded}
+          onInspectBuilding={handleInspectBuildingById}
+        />
+      )}
+
+      {/* Guided 3D & Map Street Ride Player */}
       {!hudHidden && (
         <RidePlayerPanel
-          open={ridePanelOpen && viewMode === 'map'}
+          open={ridePanelOpen}
           onClose={() => {
             setRidePlaying(false);
             setRidePanelOpen(false);
@@ -637,6 +833,7 @@ export default function App() {
           onRestart={() => {
             setRideProgress(0);
             setRidePlaying(true);
+            setRideFollowCamera(true);
             if (activeRide) {
               const pos = samplePolylineAtFraction(activeRide.path, 0).position;
               setMapFocusTarget({ coords: pos, zoom: 15.6, trigger: Date.now() });
@@ -644,6 +841,21 @@ export default function App() {
           }}
           followCamera={rideFollowCamera}
           onToggleFollow={() => setRideFollowCamera((prev) => !prev)}
+          vehicle={rideVehicle}
+          vehicleAutoByEra={rideVehicleAuto}
+          onToggleVehicleAuto={() => setRideVehicleAuto((prev) => !prev)}
+          onChangeVehicle={(nextVehicle) => {
+            setRideVehicleAuto(false);
+            setManualRideVehicle(nextVehicle);
+          }}
+          speed={rideSpeed}
+          onChangeSpeed={setRideSpeed}
+          cameraView={rideCameraView}
+          onChangeCameraView={(nextView) => {
+            setRideCameraView(nextView);
+            setRideFollowCamera(true);
+          }}
+          showCameraViewSwitch={viewMode === '3d'}
           riderCoords={riderCoords}
           onInspectBuilding={handleInspectBuildingById}
           quotaExceeded={quotaExceeded}
@@ -669,6 +881,7 @@ export default function App() {
           onJumpToEra={handleJumpFromChronicle}
           onFocusStreet={handleFocusStreetById}
           onFocusBuilding={handleInspectBuildingById}
+          onPostChatMessage={(msg) => pushChatMessages([msg])}
           activeTab={chronicleTab}
           onChangeTab={setChronicleTab}
         />
@@ -695,7 +908,17 @@ export default function App() {
         ridePanelOpen={ridePanelOpen}
         onToggleRides={handleToggleRides}
         autoTourActive={autoTourActive}
-        onToggleAutoTour={() => setAutoTourActive((prev) => !prev)}
+        onToggleAutoTour={() => {
+          setAutoTourActive((prev) => {
+            const next = !prev;
+            if (next) {
+              setRidePlaying(false);
+              setRidePanelOpen(false);
+              setChronicleOpen(false);
+            }
+            return next;
+          });
+        }}
         hudHidden={hudHidden}
         onToggleHud={() => setHudHidden((prev) => !prev)}
       />

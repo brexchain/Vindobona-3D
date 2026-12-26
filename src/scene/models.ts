@@ -54,11 +54,21 @@ export function makeContactShadow(
 export function createRomanCastrum(
   textures: ProceduralTextures,
   shadowEnabled: boolean,
+  isRoadPoint?: (wx: number, wz: number) => boolean,
 ): THREE.Group {
   const group = new THREE.Group();
-  const baseY = buildGroundY(4, -2);
-  group.position.set(4, baseY, -2);
-  group.rotation.y = -0.22;
+  const cx = 4;
+  const cz = -2;
+  const rotY = -0.22;
+  const cosR = Math.cos(rotY);
+  const sinR = Math.sin(rotY);
+  const toWorld = (lx: number, lz: number): [number, number] => [
+    cx + lx * cosR + lz * sinR,
+    cz - lx * sinR + lz * cosR,
+  ];
+  const baseY = buildGroundY(cx, cz);
+  group.position.set(cx, baseY, cz);
+  group.rotation.y = rotY;
 
   const wallMat = new THREE.MeshStandardMaterial({
     color: 0xe6dcc6,
@@ -87,22 +97,28 @@ export function createRomanCastrum(
     polygonOffsetUnits: -1,
   });
 
-  // Ground courtyard pad inside castrum (sits slightly above terrain)
-  const pad = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.25, 10.6), plazaMat);
-  pad.position.y = 0.08;
+  // Ground courtyard pad inside castrum (sits flush under road ribbon)
+  const pad = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.14, 10.6), plazaMat);
+  pad.position.y = 0.02;
   pad.receiveShadow = shadowEnabled;
   group.add(pad);
 
-  // Outer perimeter walls (11.6 x 10.6)
+  // Outer perimeter walls split around open gateways & ride crossings
   const wH = 2.0;
   const wT = 0.65;
-  const walls: [number, number, number, number][] = [
-    [0, -5.2, 11.4, wT],
-    [0, 5.2, 11.4, wT],
-    [-5.6, 0, wT, 10.4],
-    [5.6, 0, wT, 10.4],
+  const wallSegments: [number, number, number, number][] = [
+    [-3.5, -5.2, 4.4, wT],
+    [3.5, -5.2, 4.4, wT],
+    [-3.5, 5.2, 4.4, wT],
+    [3.5, 5.2, 4.4, wT],
+    [-5.6, -3.25, wT, 3.9],
+    [-5.6, 3.25, wT, 3.9],
+    [5.6, -3.25, wT, 3.9],
+    [5.6, 3.25, wT, 3.9],
   ];
-  for (const [x, z, w, d] of walls) {
+  for (const [x, z, w, d] of wallSegments) {
+    const [wx, wz] = toWorld(x, z);
+    if (isRoadPoint?.(wx, wz)) continue;
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, wH, d), wallMat);
     m.position.set(x, wH * 0.5, z);
     m.castShadow = shadowEnabled;
@@ -110,7 +126,7 @@ export function createRomanCastrum(
     group.add(m);
   }
 
-  // Watchtowers at corners & mid-walls + 4 arched gatehouses
+  // Watchtowers at corners & open arched gatehouses at the 4 cardinal gates
   const towerPositions: [number, number, boolean][] = [
     [-5.5, -5.1, false],
     [5.5, -5.1, false],
@@ -123,60 +139,74 @@ export function createRomanCastrum(
   ];
   for (const [x, z, isGate] of towerPositions) {
     const tGroup = new THREE.Group();
-    const tw = isGate ? 1.9 : 1.3;
-    const th = isGate ? 3.2 : 2.9;
-    const body = new THREE.Mesh(new THREE.BoxGeometry(tw, th, tw), stoneTrimMat);
-    body.position.y = th * 0.5;
-    body.castShadow = shadowEnabled;
-    body.receiveShadow = shadowEnabled;
-    tGroup.add(body);
-
-    const roof = new THREE.Mesh(new THREE.ConeGeometry(tw * 0.82, 1.05, 4), roofMat);
-    roof.rotation.y = Math.PI * 0.25;
-    roof.position.y = th + 0.52;
-    roof.castShadow = shadowEnabled;
-    tGroup.add(roof);
-
     if (isGate) {
-      const arch = new THREE.Mesh(
-        new THREE.BoxGeometry(0.75, 1.2, tw + 0.14),
-        new THREE.MeshStandardMaterial({ color: 0x26211c, roughness: 0.95 }),
+      // Twin flanking gate towers + high bridge lintel leaving road open underneath
+      const sideX = Math.abs(x) > 1;
+      for (const s of [-1.15, 1.15]) {
+        const pier = new THREE.Mesh(new THREE.BoxGeometry(0.82, 3.1, 0.9), stoneTrimMat);
+        pier.position.set(sideX ? 0 : s, 1.55, sideX ? s : 0);
+        pier.castShadow = shadowEnabled;
+        tGroup.add(pier);
+        const cap = new THREE.Mesh(new THREE.ConeGeometry(0.75, 0.9, 4), roofMat);
+        cap.rotation.y = Math.PI * 0.25;
+        cap.position.set(sideX ? 0 : s, 3.55, sideX ? s : 0);
+        tGroup.add(cap);
+      }
+      const lintel = new THREE.Mesh(
+        new THREE.BoxGeometry(sideX ? 0.9 : 2.3, 0.65, sideX ? 2.3 : 0.9),
+        stoneTrimMat,
       );
-      arch.position.y = 0.6;
-      if (Math.abs(x) > 1) arch.rotation.y = Math.PI * 0.5;
-      tGroup.add(arch);
+      lintel.position.y = 2.65;
+      tGroup.add(lintel);
+    } else {
+      const tw = 1.3;
+      const th = 2.9;
+      const body = new THREE.Mesh(new THREE.BoxGeometry(tw, th, tw), stoneTrimMat);
+      body.position.y = th * 0.5;
+      body.castShadow = shadowEnabled;
+      body.receiveShadow = shadowEnabled;
+      tGroup.add(body);
+
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(tw * 0.82, 1.05, 4), roofMat);
+      roof.rotation.y = Math.PI * 0.25;
+      roof.position.y = th + 0.52;
+      roof.castShadow = shadowEnabled;
+      tGroup.add(roof);
     }
 
     tGroup.position.set(x, 0, z);
     group.add(tGroup);
   }
 
-  // Principia (headquarters courtyard) at center
-  const hqBase = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.5, 2.8), stoneTrimMat);
-  hqBase.position.set(0, 0.85, -0.5);
-  hqBase.castShadow = shadowEnabled;
-  hqBase.receiveShadow = shadowEnabled;
-  group.add(hqBase);
-  const hqRoof = new THREE.Mesh(new THREE.BoxGeometry(3.7, 0.35, 3.1), roofMat);
-  hqRoof.position.set(0, 1.78, -0.5);
-  hqRoof.castShadow = shadowEnabled;
-  group.add(hqRoof);
-  const hqHall = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1.1, 1.3), stoneTrimMat);
-  hqHall.position.set(0, 2.2, -1.0);
-  hqHall.castShadow = shadowEnabled;
-  group.add(hqHall);
+  // Principia (headquarters courtyard) shifted west of Via Principalis street axis
+  const [hqWx, hqWz] = toWorld(-2.9, -0.5);
+  if (!isRoadPoint?.(hqWx, hqWz)) {
+    const hqBase = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.4, 2.3), stoneTrimMat);
+    hqBase.position.set(-2.9, 0.8, -0.5);
+    hqBase.castShadow = shadowEnabled;
+    hqBase.receiveShadow = shadowEnabled;
+    group.add(hqBase);
+    const hqRoof = new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.32, 2.6), roofMat);
+    hqRoof.position.set(-2.9, 1.66, -0.5);
+    hqRoof.castShadow = shadowEnabled;
+    group.add(hqRoof);
+    const hqHall = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.95, 1.1), stoneTrimMat);
+    hqHall.position.set(-2.9, 2.05, -0.9);
+    hqHall.castShadow = shadowEnabled;
+    group.add(hqHall);
+  }
 
-  // Legionary red-tiled barracks rows
+  // Legionary red-tiled barracks rows kept cleanly off active ride streets
   const barrackCoords: [number, number, number, number][] = [
-    [-3.1, -2.9, 3.2, 1.0],
-    [-3.1, -1.3, 3.2, 1.0],
-    [3.1, -2.9, 3.2, 1.0],
-    [3.1, -1.3, 3.2, 1.0],
-    [-3.1, 2.5, 3.2, 1.0],
-    [3.1, 2.5, 3.2, 1.0],
-    [0, 3.1, 3.4, 0.9],
+    [-3.3, -3.1, 2.8, 0.95],
+    [3.3, -3.1, 2.8, 0.95],
+    [3.3, -1.2, 2.8, 0.95],
+    [-3.3, 2.7, 2.8, 0.95],
+    [3.3, 2.7, 2.8, 0.95],
   ];
   for (const [bx, bz, bw, bd] of barrackCoords) {
+    const [bWx, bWz] = toWorld(bx, bz);
+    if (isRoadPoint?.(bWx, bWz)) continue;
     const bBody = new THREE.Mesh(new THREE.BoxGeometry(bw, 0.95, bd), stoneTrimMat);
     bBody.position.set(bx, 0.52, bz);
     bBody.castShadow = shadowEnabled;
@@ -306,6 +336,7 @@ export function createImperialCampTent(shadowEnabled: boolean): THREE.Group {
 export function createMedievalWalls(
   textures: ProceduralTextures,
   shadowEnabled: boolean,
+  isRoadPoint?: (wx: number, wz: number) => boolean,
 ): THREE.Group {
   const group = new THREE.Group();
   const wallMat = new THREE.MeshStandardMaterial({
@@ -332,19 +363,28 @@ export function createMedievalWalls(
   for (let i = 0; i < pts.length; i++) {
     const [x1, z1] = pts[i];
     const [x2, z2] = pts[(i + 1) % pts.length];
-    const mx = cx + (x1 + x2) * 0.5;
-    const mz = cz + (z1 + z2) * 0.5;
     const dx = x2 - x1;
     const dz = z2 - z1;
     const len = Math.sqrt(dx * dx + dz * dz);
-    const gy = buildGroundY(mx, mz);
+    const rotY = -Math.atan2(dz, dx);
 
-    const wall = new THREE.Mesh(new THREE.BoxGeometry(len, 2.5, 0.72), wallMat);
-    wall.position.set(mx, gy + 1.05, mz);
-    wall.rotation.y = -Math.atan2(dz, dx);
-    wall.castShadow = shadowEnabled;
-    wall.receiveShadow = shadowEnabled;
-    group.add(wall);
+    // Split wall segment at midpoint if a ride road crosses through
+    const subCount = 3;
+    for (let s = 0; s < subCount; s++) {
+      const f0 = s / subCount;
+      const f1 = (s + 1) / subCount;
+      const fm = (f0 + f1) * 0.5;
+      const mx = cx + x1 + dx * fm;
+      const mz = cz + z1 + dz * fm;
+      if (isRoadPoint?.(mx, mz)) continue;
+      const gy = buildGroundY(mx, mz);
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(len / subCount, 2.5, 0.72), wallMat);
+      wall.position.set(mx, gy + 1.05, mz);
+      wall.rotation.y = rotY;
+      wall.castShadow = shadowEnabled;
+      wall.receiveShadow = shadowEnabled;
+      group.add(wall);
+    }
 
     // Watchtower at each vertex
     const tx = cx + x1;
@@ -366,6 +406,7 @@ export function createMedievalWalls(
 export function createStarBastions(
   textures: ProceduralTextures,
   shadowEnabled: boolean,
+  isRoadPoint?: (wx: number, wz: number) => boolean,
 ): THREE.Group {
   const group = new THREE.Group();
   const brickMat = new THREE.MeshStandardMaterial({
@@ -399,27 +440,29 @@ export function createStarBastions(
     const ang = (i / count) * Math.PI * 2;
     const rx = Math.cos(ang) * 11.4;
     const rz = Math.sin(ang) * 10.6;
-    const bastion = new THREE.Group();
+    if (!isRoadPoint?.(cx + rx, cz + rz)) {
+      const bastion = new THREE.Group();
 
-    const wedge = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 2.55, 2.4, 4), brickMat);
-    wedge.rotation.y = Math.PI * 0.25;
-    wedge.position.y = 1.05;
-    wedge.scale.set(1.0, 1.0, 1.35);
-    wedge.castShadow = shadowEnabled;
-    wedge.receiveShadow = shadowEnabled;
-    bastion.add(wedge);
+      const wedge = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 2.55, 2.4, 4), brickMat);
+      wedge.rotation.y = Math.PI * 0.25;
+      wedge.position.y = 1.05;
+      wedge.scale.set(1.0, 1.0, 1.35);
+      wedge.castShadow = shadowEnabled;
+      wedge.receiveShadow = shadowEnabled;
+      bastion.add(wedge);
 
-    const earthTop = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 1.9, 0.28, 4), topGrassMat);
-    earthTop.rotation.y = Math.PI * 0.25;
-    earthTop.position.y = 2.26;
-    earthTop.scale.set(1.0, 1.0, 1.32);
-    bastion.add(earthTop);
+      const earthTop = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 1.9, 0.28, 4), topGrassMat);
+      earthTop.rotation.y = Math.PI * 0.25;
+      earthTop.position.y = 2.26;
+      earthTop.scale.set(1.0, 1.0, 1.32);
+      bastion.add(earthTop);
 
-    bastion.position.set(cx + rx, cy - 0.1, cz + rz);
-    bastion.rotation.y = -ang + Math.PI * 0.5;
-    group.add(bastion);
+      bastion.position.set(cx + rx, cy - 0.1, cz + rz);
+      bastion.rotation.y = -ang + Math.PI * 0.5;
+      group.add(bastion);
+    }
 
-    // Connecting curtain wall segment
+    // Connecting curtain wall segment (skip if crossing an imperial road gateway)
     const nextAng = ((i + 1) / count) * Math.PI * 2;
     const nx = Math.cos(nextAng) * 10.5;
     const nz = Math.sin(nextAng) * 9.8;
@@ -427,12 +470,14 @@ export function createStarBastions(
     const sz = cz + Math.sin(ang) * 9.8;
     const mx = (sx + cx + nx) * 0.5;
     const mz = (sz + cz + nz) * 0.5;
-    const segLen = Math.hypot(cx + nx - sx, cz + nz - sz);
-    const curtain = new THREE.Mesh(new THREE.BoxGeometry(segLen, 1.95, 1.15), brickMat);
-    curtain.position.set(mx, cy + 0.85, mz);
-    curtain.rotation.y = -Math.atan2(cz + nz - sz, cx + nx - sx);
-    curtain.castShadow = shadowEnabled;
-    group.add(curtain);
+    if (!isRoadPoint?.(mx, mz)) {
+      const segLen = Math.hypot(cx + nx - sx, cz + nz - sz);
+      const curtain = new THREE.Mesh(new THREE.BoxGeometry(segLen, 1.95, 1.15), brickMat);
+      curtain.position.set(mx, cy + 0.85, mz);
+      curtain.rotation.y = -Math.atan2(cz + nz - sz, cx + nx - sx);
+      curtain.castShadow = shadowEnabled;
+      group.add(curtain);
+    }
   }
   return group;
 }
@@ -1058,3 +1103,415 @@ export function createViennaTram(): THREE.Group {
   group.add(roof);
   return group;
 }
+
+export interface HeroCarriage {
+  group: THREE.Group;
+  legs: THREE.Mesh[];
+  wheels: THREE.Object3D[];
+}
+
+/**
+ * Detailed hero Viennese Fiaker / Imperial Carriage pulled by two articulated horses.
+ * Designed for both street-level chase and inside-coach driver perspective (+Z forward).
+ */
+export function createHeroCarriage(
+  textures: ProceduralTextures,
+  shadowEnabled: boolean,
+): HeroCarriage {
+  const group = new THREE.Group();
+  const lacqueredCoachMat = new THREE.MeshPhysicalMaterial({
+    color: 0x202731,
+    roughness: 0.32,
+    metalness: 0.25,
+    clearcoat: 0.85,
+  });
+  const goldMat = new THREE.MeshStandardMaterial({
+    color: 0xd8b154,
+    roughness: 0.26,
+    metalness: 0.86,
+  });
+  const leatherMat = new THREE.MeshStandardMaterial({ color: 0x3b2618, roughness: 0.85 });
+  const wheelWoodMat = new THREE.MeshStandardMaterial({ color: 0x5d3d22, roughness: 0.76 });
+  const lampGlowMat = new THREE.MeshBasicMaterial({ color: 0xffe49e });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x456075,
+    roughness: 0.15,
+    metalness: 0.4,
+    transparent: true,
+    opacity: 0.65,
+  });
+
+  const legs: THREE.Mesh[] = [];
+  const wheels: THREE.Object3D[] = [];
+
+  // Two matched Viennese carriage horses side by side ahead (+Z)
+  const horseColors = [0x4c2d19, 0x362013];
+  const horseOffsets = [-0.26, 0.26];
+  for (let i = 0; i < 2; i++) {
+    const h = createHorseUnit(textures, horseColors[i], {});
+    h.group.scale.setScalar(0.84);
+    h.group.position.set(horseOffsets[i], 0, 1.05);
+    // Remove extra individual shadow disc under each horse; hero unit has one unified shadow
+    const maybeShadow = h.group.children[h.group.children.length - 1];
+    if (maybeShadow instanceof THREE.Mesh) h.group.remove(maybeShadow);
+    group.add(h.group);
+    legs.push(...h.legs);
+
+    // Shaft / harness pole connecting horse back to carriage front axle
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.04, 1.15), wheelWoodMat);
+    shaft.position.set(horseOffsets[i] * 0.8, 0.56, 0.52);
+    group.add(shaft);
+  }
+
+  // Carriage cabin (lower hull, passenger window frame, arched roof, gilded trim)
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.54, 1.25), lacqueredCoachMat);
+  hull.position.set(0, 0.66, -0.58);
+  hull.castShadow = shadowEnabled;
+  group.add(hull);
+
+  const goldBelt = new THREE.Mesh(new THREE.BoxGeometry(0.99, 0.09, 1.28), goldMat);
+  goldBelt.position.set(0, 0.91, -0.58);
+  group.add(goldBelt);
+
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.42, 0.95), glassMat);
+  cabin.position.set(0, 1.14, -0.68);
+  group.add(cabin);
+
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.12, 1.08), leatherMat);
+  roof.position.set(0, 1.38, -0.68);
+  roof.castShadow = shadowEnabled;
+  group.add(roof);
+
+  // Coachman bench & figure in top hat at front of carriage
+  const boxSeat = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.24, 0.34), leatherMat);
+  boxSeat.position.set(0, 0.98, 0.05);
+  group.add(boxSeat);
+
+  const driverCoat = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 0.36, 8), lacqueredCoachMat);
+  driverCoat.position.set(0, 1.25, 0.06);
+  group.add(driverCoat);
+
+  const driverHat = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 0.16, 8), leatherMat);
+  driverHat.position.set(0, 1.50, 0.06);
+  group.add(driverHat);
+
+  // Pair of warm brass carriage lanterns on front flanks
+  for (const sx of [-0.48, 0.48]) {
+    const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.14, 0.1), lampGlowMat);
+    lamp.position.set(sx, 1.08, 0.04);
+    group.add(lamp);
+  }
+
+  // Four spoked carriage wheels (front smaller, rear larger) centered at axles for smooth rotation
+  const wheelSpecs: [number, number, number, number][] = [
+    [-0.52, 0.26, 0.04, 0.26],
+    [0.52, 0.26, 0.04, 0.26],
+    [-0.54, 0.34, -0.95, 0.34],
+    [0.54, 0.34, -0.95, 0.34],
+  ];
+  for (const [wx, wy, wz, radius] of wheelSpecs) {
+    const wheelPivot = new THREE.Group();
+    wheelPivot.position.set(wx, wy, wz);
+    const rimGeo = new THREE.TorusGeometry(radius, 0.036, 8, 16);
+    rimGeo.rotateY(Math.PI * 0.5);
+    const rim = new THREE.Mesh(rimGeo, wheelWoodMat);
+    wheelPivot.add(rim);
+
+    const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.1, 8), goldMat);
+    hub.rotation.z = Math.PI * 0.5;
+    wheelPivot.add(hub);
+
+    for (let s = 0; s < 3; s++) {
+      const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.03, radius * 1.9, 0.03), goldMat);
+      spoke.rotation.x = (s * Math.PI) / 3;
+      wheelPivot.add(spoke);
+    }
+
+    group.add(wheelPivot);
+    wheels.push(wheelPivot);
+  }
+
+  group.add(makeContactShadow(textures, 0.9, 2.2, 0.42));
+  return { group, legs, wheels };
+}
+
+export interface HeroHorseRider {
+  group: THREE.Group;
+  legs: THREE.Mesh[];
+}
+
+/**
+ * Detailed composite 100 CE Roman Mounted Horse & Centurion Rider (+Z forward).
+ */
+export function createHeroHorseRider(
+  textures: ProceduralTextures,
+  shadowEnabled: boolean,
+): HeroHorseRider {
+  const group = new THREE.Group();
+  const unit = createHorseUnit(textures, 0x6f4324, { hasRider: true });
+  // Remove individual sub-shadow so we attach a clean hero contact shadow below
+  const subShadow = unit.group.children[unit.group.children.length - 1];
+  if (subShadow instanceof THREE.Mesh) unit.group.remove(subShadow);
+  unit.group.scale.setScalar(1.12);
+  group.add(unit.group);
+
+  const brassMat = new THREE.MeshStandardMaterial({
+    color: 0xd8b154,
+    roughness: 0.28,
+    metalness: 0.86,
+  });
+  const crestMat = new THREE.MeshStandardMaterial({ color: 0xa62620, roughness: 0.72 });
+  const clothMat = new THREE.MeshStandardMaterial({ color: 0x8d241c, roughness: 0.78 });
+
+  // Crimson cavalry saddlecloth + Roman shield on left flank + helmet crest
+  const saddleCloth = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.22, 0.56), clothMat);
+  saddleCloth.position.set(0, 0.94, -0.04);
+  saddleCloth.castShadow = shadowEnabled;
+  group.add(saddleCloth);
+
+  const phalera = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.05, 10), brassMat);
+  phalera.rotation.x = Math.PI * 0.5;
+  phalera.position.set(0, 0.78, 0.58);
+  group.add(phalera);
+
+  const shield = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.42, 0.34), crestMat);
+  shield.position.set(-0.34, 1.12, 0.02);
+  shield.rotation.y = 0.12;
+  group.add(shield);
+
+  const shieldBoss = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), brassMat);
+  shieldBoss.position.set(-0.38, 1.12, 0.02);
+  group.add(shieldBoss);
+
+  const crest = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.13, 0.28), crestMat);
+  crest.position.set(0, 1.62, -0.03);
+  group.add(crest);
+
+  group.add(makeContactShadow(textures, 0.65, 1.05, 0.42));
+  return { group, legs: unit.legs };
+}
+
+export interface HeroTram {
+  group: THREE.Group;
+  wheels: THREE.Object3D[];
+}
+
+/**
+ * Detailed composite 1870–1910 Viennese Ringstraße Streetcar / Tram (+Z forward).
+ */
+export function createHeroTram(
+  textures: ProceduralTextures,
+  shadowEnabled: boolean,
+): HeroTram {
+  const group = new THREE.Group();
+  const redMat = new THREE.MeshPhysicalMaterial({
+    color: 0xb92b24,
+    roughness: 0.34,
+    metalness: 0.18,
+    clearcoat: 0.7,
+  });
+  const creamMat = new THREE.MeshStandardMaterial({ color: 0xf4efe2, roughness: 0.45 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x3b4046, roughness: 0.78 });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x6b4528, roughness: 0.75 });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x3a566a,
+    roughness: 0.14,
+    metalness: 0.45,
+    transparent: true,
+    opacity: 0.68,
+  });
+  const brassMat = new THREE.MeshStandardMaterial({ color: 0xdab254, roughness: 0.28, metalness: 0.85 });
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0x262a2f, roughness: 0.55, metalness: 0.75 });
+  const lampGlowMat = new THREE.MeshBasicMaterial({ color: 0xffe49e });
+
+  // Lower crimson apron & bumper frame
+  const lowerHull = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.46, 2.58), redMat);
+  lowerHull.position.set(0, 0.43, 0);
+  lowerHull.castShadow = shadowEnabled;
+  group.add(lowerHull);
+
+  const creamBelt = new THREE.Mesh(new THREE.BoxGeometry(0.97, 0.08, 2.6), creamMat);
+  creamBelt.position.set(0, 0.67, 0);
+  group.add(creamBelt);
+
+  // Glazed passenger cabin
+  const glassBay = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.46, 2.42), glassMat);
+  glassBay.position.set(0, 0.94, 0);
+  group.add(glassBay);
+
+  // Cream window pilasters along sides
+  for (const pz of [-0.92, -0.32, 0.32, 0.92]) {
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.94, 0.46, 0.09), creamMat);
+    pillar.position.set(0, 0.94, pz);
+    group.add(pillar);
+  }
+
+  // Arched cream ceiling + dark clerestory roof + rooftop bow collector pantograph
+  const lowerRoof = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.12, 2.62), creamMat);
+  lowerRoof.position.set(0, 1.22, 0);
+  lowerRoof.castShadow = shadowEnabled;
+  group.add(lowerRoof);
+
+  const clerestory = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.13, 1.92), roofMat);
+  clerestory.position.set(0, 1.33, 0);
+  group.add(clerestory);
+
+  const pantoBase = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.06, 0.42), steelMat);
+  pantoBase.position.set(0, 1.43, -0.1);
+  group.add(pantoBase);
+  const pantoBow = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.05, 0.06), brassMat);
+  pantoBow.position.set(0, 1.66, -0.12);
+  group.add(pantoBow);
+  const pantoArmL = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.28, 0.04), steelMat);
+  pantoArmL.position.set(-0.1, 1.54, -0.11);
+  group.add(pantoArmL);
+  const pantoArmR = pantoArmL.clone();
+  pantoArmR.position.x = 0.1;
+  group.add(pantoArmR);
+
+  // Brass headlamp & cowcatcher apron
+  const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.1, 0.12, 10), lampGlowMat);
+  lamp.rotation.x = Math.PI * 0.5;
+  lamp.position.set(0, 0.54, 1.32);
+  group.add(lamp);
+
+  const dashTrim = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.08, 0.08), woodMat);
+  dashTrim.position.set(0, 0.72, 1.27);
+  group.add(dashTrim);
+
+  // Four spinning steel flanged bogie wheels
+  const wheels: THREE.Object3D[] = [];
+  const bogieCoords: [number, number, number][] = [
+    [-0.44, 0.2, 0.78],
+    [0.44, 0.2, 0.78],
+    [-0.44, 0.2, -0.78],
+    [0.44, 0.2, -0.78],
+  ];
+  for (const [wx, wy, wz] of bogieCoords) {
+    const wGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.08, 12);
+    wGeo.rotateZ(Math.PI * 0.5);
+    const w = new THREE.Mesh(wGeo, steelMat);
+    w.position.set(wx, wy, wz);
+    const hub = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.08, 0.08, 0.1, 8).rotateZ(Math.PI * 0.5),
+      brassMat,
+    );
+    w.add(hub);
+    group.add(w);
+    wheels.push(w);
+  }
+
+  group.add(makeContactShadow(textures, 0.78, 1.65, 0.42));
+  return { group, wheels };
+}
+
+export interface HeroCar {
+  group: THREE.Group;
+  wheels: THREE.Object3D[];
+}
+
+/**
+ * Detailed composite 3D Modern Electric Car (EV) cruiser for Today (2026).
+ * Sculpted metallic alpine-teal silhouette, panoramic glass canopy, and glowing LED lightbars (+Z forward).
+ */
+export function createHeroCar(
+  textures: ProceduralTextures,
+  shadowEnabled: boolean,
+): HeroCar {
+  const group = new THREE.Group();
+
+  const bodyPaintMat = new THREE.MeshPhysicalMaterial({
+    color: 0x1d687d,
+    roughness: 0.2,
+    metalness: 0.52,
+    clearcoat: 0.96,
+  });
+  const aeroTrimMat = new THREE.MeshStandardMaterial({
+    color: 0x1d232b,
+    roughness: 0.55,
+    metalness: 0.35,
+  });
+  const silverRimMat = new THREE.MeshStandardMaterial({
+    color: 0xd9e1e8,
+    roughness: 0.2,
+    metalness: 0.88,
+  });
+  const cabinGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x1b2e3d,
+    roughness: 0.1,
+    metalness: 0.5,
+    clearcoat: 0.95,
+  });
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x181c20, roughness: 0.88 });
+  const ledFrontMat = new THREE.MeshBasicMaterial({ color: 0xd8f8ff });
+  const ledRearMat = new THREE.MeshBasicMaterial({ color: 0xff463a });
+  const copperAccentMat = new THREE.MeshStandardMaterial({
+    color: 0xd8a84e,
+    roughness: 0.26,
+    metalness: 0.86,
+  });
+
+  // Low battery-skate chassis & smooth sculpted hood
+  const chassis = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.33, 2.22), bodyPaintMat);
+  chassis.position.set(0, 0.35, 0);
+  chassis.castShadow = shadowEnabled;
+  group.add(chassis);
+
+  const batterySkirt = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.09, 2.18), aeroTrimMat);
+  batterySkirt.position.set(0, 0.18, 0);
+  group.add(batterySkirt);
+
+  // Fastback panoramic glass canopy
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.32, 1.32), cabinGlassMat);
+  cabin.position.set(0, 0.65, -0.14);
+  cabin.castShadow = shadowEnabled;
+  group.add(cabin);
+
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.06, 1.04), cabinGlassMat);
+  roof.position.set(0, 0.83, -0.18);
+  group.add(roof);
+
+  // Smooth closed EV aero nose cone (no combustion grille or tailpipes) + front LED lightbar
+  const nose = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.18, 0.12), bodyPaintMat);
+  nose.position.set(0, 0.37, 1.08);
+  group.add(nose);
+
+  const frontLedBar = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.045, 0.05), ledFrontMat);
+  frontLedBar.position.set(0, 0.44, 1.13);
+  group.add(frontLedBar);
+
+  const rearLedBar = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.05, 0.05), ledRearMat);
+  rearLedBar.position.set(0, 0.43, -1.12);
+  group.add(rearLedBar);
+
+  const chargeBadge = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.08, 0.12), copperAccentMat);
+  chargeBadge.position.set(0.49, 0.4, 0.56);
+  group.add(chargeBadge);
+
+  // Four spinning aero-blade EV wheels
+  const wheels: THREE.Mesh[] = [];
+  const wheelCoords: [number, number, number][] = [
+    [-0.49, 0.22, 0.7],
+    [0.49, 0.22, 0.7],
+    [-0.49, 0.22, -0.7],
+    [0.49, 0.22, -0.7],
+  ];
+  for (const [wx, wy, wz] of wheelCoords) {
+    const tireGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.14, 16);
+    tireGeo.rotateZ(Math.PI * 0.5);
+    const tire = new THREE.Mesh(tireGeo, tireMat);
+    tire.position.set(wx, wy, wz);
+    const hub = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.13, 0.13, 0.15, 10).rotateZ(Math.PI * 0.5),
+      silverRimMat,
+    );
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.22, 0.035), aeroTrimMat);
+    tire.add(hub, spoke);
+    group.add(tire);
+    wheels.push(tire);
+  }
+
+  group.add(makeContactShadow(textures, 0.74, 1.48, 0.42));
+  return { group, wheels };
+}
+

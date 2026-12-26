@@ -393,14 +393,14 @@ export const HISTORIC_BUILDINGS: HistoricBuilding[] = [
 export const HISTORICAL_RIDES: HistoricalRide[] = [
   {
     id: 'roman_frontier',
-    title: 'Roman Frontier Patrol',
-    shortLabel: '180 CE Roman',
-    eraId: '180',
+    title: 'Vindobona Horseback Patrol',
+    shortLabel: '100 CE Horse',
+    eraId: '100',
     mode: 'cavalry',
-    modeLabel: 'Mounted Cavalry',
+    modeLabel: 'Roman Horseback',
     durationSeconds: 46,
     color: '#ffab5e',
-    summary: 'Ride inside the 18.5-hectare stone fortress where Marcus Aurelius wrote his Meditations, out past Graben’s trench to the Erdberg arena.',
+    summary: 'Start on horseback in 100 CE inside the 18.5-hectare limestone fortress where Legio X and Marcus Aurelius guarded the Danube.',
     path: [
       { lat: 48.2130, lng: 16.3746 }, // North Marc-Aurel-Str.
       { lat: 48.2108, lng: 16.3730 }, // Hoher Markt
@@ -415,11 +415,11 @@ export const HISTORICAL_RIDES: HistoricalRide[] = [
       {
         id: 'rf_1',
         atFraction: 0.0,
-        yearLabel: '180 CE',
-        title: 'Marcus Aurelius’s Command Axis',
+        yearLabel: '100 CE',
+        title: 'Mounted Patrol on Via Praetoria',
         streetName: 'Marc-Aurel-Straße',
-        streetNameOrigin: 'Renamed 1886 for Emperor Marcus Aurelius (died here March 17, 180 CE).',
-        narrative: 'Begin inside the northern barracks quarter where Roman legionaries kept watch over the braided Danube frontier in harsh winter fog.',
+        streetNameOrigin: 'Renamed 1886 for Emperor Marcus Aurelius (stationed and died here March 17, 180 CE).',
+        narrative: 'Begin on horseback inside the 100 CE "White Base" fortress where Roman cavalry kept watch over the braided Danube frontier.',
         buildingId: 'b_hoher_markt',
         zoom: 16,
       },
@@ -654,6 +654,72 @@ export const HISTORICAL_RIDES: HistoricalRide[] = [
         streetNameOrigin: 'Honors the 1155 Irish-Scottish abbey (Schottenstift) nearby.',
         narrative: 'Return along Franz-Josefs-Kai overlooking the Donaukanal—the very historic arm where Roman grain barges once docked.',
         buildingId: 'b_schottenstift',
+        zoom: 15.2,
+      },
+    ],
+  },
+  {
+    id: 'modern_danube_drive',
+    title: 'Modern Ring to Donau City EV Drive',
+    shortLabel: 'Today Electric EV',
+    eraId: '2026',
+    mode: 'car',
+    modeLabel: 'Electric Car (EV)',
+    durationSeconds: 42,
+    color: '#61b4d1',
+    summary: 'Glide silently in a modern electric car along the Ringstraße past Parliament into Austria’s UN Danube quarter.',
+    path: [
+      { lat: 48.2030, lng: 16.3691 }, // State Opera
+      { lat: 48.2055, lng: 16.3604 }, // Burgring / Hofburg
+      { lat: 48.2108, lng: 16.3574 }, // Rathaus
+      { lat: 48.2169, lng: 16.3635 }, // Schottenring
+      { lat: 48.2138, lng: 16.3775 }, // Franz-Josefs-Kai
+      { lat: 48.2195, lng: 16.3915 }, // Praterstern approach
+      { lat: 48.2265, lng: 16.4045 }, // Reichsbrücke crossing
+      { lat: 48.2319, lng: 16.4126 }, // Donau City
+    ],
+    stops: [
+      {
+        id: 'md_1',
+        atFraction: 0.0,
+        yearLabel: '1869 / Today',
+        title: 'Opernring Zero-Emission Start',
+        streetName: 'Opernring',
+        streetNameOrigin: 'Paved across the former defensive Glacis; named for the 1869 Court Opera.',
+        narrative: 'Roll silently past the State Opera House in a modern electric car where Habsburg bastion walls stood until 1857.',
+        buildingId: 'b_opera',
+        zoom: 15.4,
+      },
+      {
+        id: 'md_2',
+        atFraction: 0.34,
+        yearLabel: '1883 / Today',
+        title: 'Rathaus & Parliament Corridor',
+        streetName: 'Universitätsring',
+        streetNameOrigin: 'Traces the civic stretch linking Parliament, City Hall, and the University of Vienna.',
+        narrative: 'Cruise past the 98-meter Rathaus spire crowned by its 3.4-meter iron Rathausmann.',
+        buildingId: 'b_rathaus',
+        zoom: 15.4,
+      },
+      {
+        id: 'md_3',
+        atFraction: 0.68,
+        yearLabel: '1875 / 1988',
+        title: 'Crossing the Regulated Danube',
+        streetName: 'Lassallestraße & Reichsbrücke',
+        streetNameOrigin: 'Main eastern avenue crossing the 1870s straightened Danube channel and the 21 km Donauinsel flood shield.',
+        narrative: 'Cross above the Donauinsel bypass channel—engineered to divert extreme Alpine floods away from historic Vienna.',
+        zoom: 14.4,
+      },
+      {
+        id: 'md_4',
+        atFraction: 0.96,
+        yearLabel: '2013 / Today',
+        title: 'Donau City Skyline',
+        streetName: 'Donau-City-Straße',
+        streetNameOrigin: 'Modern waterfront quarter built atop a decked-over highway beside the UN Vienna International Centre.',
+        narrative: 'Arrive beneath Dominique Perrault’s 250-meter DC Tower 1—2,240× removed in scale from Roman Vindobona.',
+        buildingId: 'b_dc_tower',
         zoom: 15.2,
       },
     ],

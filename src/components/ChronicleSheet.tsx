@@ -12,13 +12,25 @@ import {
   HISTORIC_BUILDINGS,
 } from '../data/historicalRides';
 import {
+  AI_HISTORIAN_TOPICS,
+  HABSBURG_REPUBLIC_CHAPTERS,
+} from '../data/habsburgRepublicData';
+import { ChatMessage } from '../utils/chatFeedRules';
+import {
   formatAreaGrowthBadge,
   getLogFootprintPercent,
   getRelevantSchonbrunnPhase,
 } from '../utils/historyRules';
-import { Landmark, MapPin, Signpost, X } from 'lucide-react';
+import { Crown, Landmark, Loader2, MapPin, MessageSquarePlus, Send, Signpost, Sparkles, X } from 'lucide-react';
 
-export type ChronicleTab = 'story' | 'streets' | 'buildings' | 'facts' | 'schonbrunn' | 'size';
+export type ChronicleTab =
+  | 'habsburg'
+  | 'story'
+  | 'streets'
+  | 'buildings'
+  | 'facts'
+  | 'schonbrunn'
+  | 'size';
 
 interface ChronicleSheetProps {
   era: HistoricalEra;
@@ -27,8 +39,17 @@ interface ChronicleSheetProps {
   onJumpToEra: (eraId: EraId, focus?: CameraFocusId) => void;
   onFocusStreet?: (streetId: string) => void;
   onFocusBuilding?: (buildingId: string) => void;
+  onPostChatMessage?: (msg: ChatMessage) => void;
   activeTab: ChronicleTab;
   onChangeTab: (tab: ChronicleTab) => void;
+}
+
+interface AiStoryState {
+  loading: boolean;
+  error: string | null;
+  title: string;
+  narrative: string;
+  takeaway: string;
 }
 
 export function ChronicleSheet({
@@ -38,16 +59,75 @@ export function ChronicleSheet({
   onJumpToEra,
   onFocusStreet,
   onFocusBuilding,
+  onPostChatMessage,
   activeTab,
   onChangeTab,
 }: ChronicleSheetProps) {
   const [hoveredFact, setHoveredFact] = useState<number | null>(null);
+  const [aiQuestion, setAiQuestion] = useState('');
+  const [aiStory, setAiStory] = useState<AiStoryState | null>(null);
 
   if (!open) return null;
 
   const currentSchonPhase = getRelevantSchonbrunnPhase(era.id);
 
+  async function askHistorianAi(topicTitle: string, promptQuestion: string) {
+    setAiStory({
+      loading: true,
+      error: null,
+      title: topicTitle || 'Historian AI Dispatch',
+      narrative: '',
+      takeaway: '',
+    });
+
+    try {
+      const response = await fetch('/api/story', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          topicTitle,
+          question: promptQuestion,
+          eraLabel: `${era.shortLabel} (${era.cityName})`,
+        }),
+      });
+      const payload = (await response.json()) as {
+        title?: string;
+        narrative?: string;
+        takeaway?: string;
+        error?: string;
+      };
+
+      if (!response.ok) {
+        setAiStory({
+          loading: false,
+          error: payload.error || `Story service error (${response.status}).`,
+          title: topicTitle || 'Historian AI Unavailable',
+          narrative: '',
+          takeaway: '',
+        });
+        return;
+      }
+
+      setAiStory({
+        loading: false,
+        error: null,
+        title: payload.title || topicTitle || 'Habsburg & Republic Chronicle',
+        narrative: payload.narrative || '',
+        takeaway: payload.takeaway || '',
+      });
+    } catch {
+      setAiStory({
+        loading: false,
+        error: 'Unable to reach the AI Historian server route right now.',
+        title: topicTitle || 'Historian AI Unavailable',
+        narrative: '',
+        takeaway: '',
+      });
+    }
+  }
+
   const tabs: { id: ChronicleTab; label: string }[] = [
+    { id: 'habsburg', label: 'Habsburgs & Republic' },
     { id: 'story', label: 'Era & Name' },
     { id: 'streets', label: 'Antique Streets' },
     { id: 'buildings', label: 'Buildings' },
@@ -102,6 +182,197 @@ export function ChronicleSheet({
 
       {/* Body content */}
       <div className="chronicle-scroll flex-1 overflow-y-auto px-5 py-4 md:px-6 md:py-5">
+        {activeTab === 'habsburg' && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-xs font-medium text-[#d8b154]">
+                  <Crown className="h-3.5 w-3.5" />
+                  <span>1278–2026 Dynasty to Democracy</span>
+                </div>
+                <h2
+                  className="mt-0.5 text-2xl font-semibold text-[#f4f1ea]"
+                  style={{ fontFamily: 'var(--font-display)' }}
+                >
+                  The Habsburgs &amp; How Modern Austria Became a Republic
+                </h2>
+              </div>
+              <span className="text-xs text-[#f4f1ea]/58">
+                Curated chapters + optional AI Historian
+              </span>
+            </div>
+
+            {/* Curated 6-chapter Habsburg to Republic arc */}
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              {HABSBURG_REPUBLIC_CHAPTERS.map((ch) => (
+                <article
+                  key={ch.id}
+                  className="flex flex-col justify-between rounded-lg border border-white/10 bg-white/3 p-4 transition-colors hover:border-[#d8b154]/45"
+                >
+                  <div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="font-mono text-[11px] font-semibold text-[#d8b154] tabular-nums">
+                        {ch.years}
+                      </span>
+                      <span className="truncate text-[10.5px] text-[#7fc7e3]">
+                        {ch.viennaMilestone}
+                      </span>
+                    </div>
+                    <h3 className="mt-1 text-[15px] font-semibold leading-snug text-[#f4f1ea]">
+                      {ch.title}
+                    </h3>
+                    <p className="mt-0.5 text-[11px] italic text-[#f4f1ea]/58">{ch.subtitle}</p>
+                    <p className="mt-2 text-xs leading-relaxed text-[#f4f1ea]/82">{ch.story}</p>
+                    <p className="mt-2 text-[11px] leading-snug text-[#f5df9c]/88">
+                      <strong>Turning point:</strong> {ch.turningPoint}
+                    </p>
+                    <p className="mt-1 text-[10.5px] text-[#f4f1ea]/55">{ch.keyFigures}</p>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-white/8 pt-2.5">
+                    <button
+                      type="button"
+                      onClick={() => onJumpToEra(ch.eraId, ch.focus)}
+                      className="inline-flex h-7 items-center gap-1 rounded border border-white/14 px-2.5 text-[11px] font-medium text-[#f4f1ea]/85 transition-colors hover:border-[#d8b154] hover:text-[#d8b154]"
+                    >
+                      <MapPin className="h-3 w-3" />
+                      <span>Explore {ch.eraId === '2026' ? 'Today' : ch.eraId} Scene</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void askHistorianAi(
+                          ch.title,
+                          `Tell me a vivid, detailed Vienna street story expanding on: ${ch.title} (${ch.years}). Focus on ${ch.viennaMilestone}.`,
+                        )
+                      }
+                      className="inline-flex h-7 items-center gap-1 rounded border border-[#d8b154]/45 bg-[#d8b154]/10 px-2.5 text-[11px] font-medium text-[#f5df9c] transition-colors hover:bg-[#d8b154]/22"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      <span>Expand with AI</span>
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+
+            {/* Optional AI Historian Panel */}
+            <section
+              aria-label="Ask the AI Historian about Habsburg Vienna and the Austrian Republic"
+              className="rounded-xl border border-[#d8b154]/30 bg-white/4 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="h-4 w-4 text-[#d8b154]" />
+                  <h3
+                    className="text-lg font-semibold text-[#f4f1ea]"
+                    style={{ fontFamily: 'var(--font-display)' }}
+                  >
+                    Ask the AI Historian
+                  </h3>
+                </div>
+                <span className="text-[11px] text-[#f4f1ea]/55">
+                  Deep-dive narratives on empire, 1918 revolution &amp; 1955 neutrality
+                </span>
+              </div>
+
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                {AI_HISTORIAN_TOPICS.map((topic) => (
+                  <button
+                    key={topic.id}
+                    type="button"
+                    disabled={aiStory?.loading}
+                    onClick={() => void askHistorianAi(topic.label, topic.prompt)}
+                    className="rounded-md border border-white/14 bg-white/4 px-2.5 py-1 text-[11px] font-medium text-[#f4f1ea]/85 transition-colors hover:border-[#d8b154]/65 hover:text-[#f5df9c] disabled:opacity-50"
+                  >
+                    {topic.label}
+                  </button>
+                ))}
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const trimmed = aiQuestion.trim();
+                  if (!trimmed || aiStory?.loading) return;
+                  void askHistorianAi(trimmed, trimmed);
+                }}
+                className="mt-3 flex flex-col gap-2 sm:flex-row"
+              >
+                <input
+                  type="text"
+                  value={aiQuestion}
+                  onChange={(e) => setAiQuestion(e.target.value)}
+                  placeholder="Ask about Maria Theresa, 1918 Parliament, Four-Power Vienna, or 1955 Neutrality..."
+                  aria-label="Ask the AI Historian a question"
+                  className="h-9 flex-1 rounded-md border border-white/16 bg-[#10151c] px-3 text-xs text-[#f4f1ea] placeholder-[#f4f1ea]/40 focus:border-[#d8b154] focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!aiQuestion.trim() || aiStory?.loading}
+                  className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-md bg-[#d8b154] px-3.5 text-xs font-semibold text-[#13181e] transition-colors hover:bg-[#e5c36b] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {aiStory?.loading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Send className="h-3.5 w-3.5" />
+                  )}
+                  <span>{aiStory?.loading ? 'Writing...' : 'Ask Historian'}</span>
+                </button>
+              </form>
+
+              {aiStory && (
+                <div className="mt-3 rounded-lg border border-white/12 bg-[#10151b]/95 p-3.5">
+                  {aiStory.loading ? (
+                    <div className="flex items-center gap-2 text-xs text-[#f4f1ea]/75">
+                      <Loader2 className="h-4 w-4 animate-spin text-[#d8b154]" />
+                      <span>Preparing archival narrative for &ldquo;{aiStory.title}&rdquo;...</span>
+                    </div>
+                  ) : aiStory.error ? (
+                    <div role="alert" className="text-xs text-amber-200">
+                      {aiStory.error}
+                    </div>
+                  ) : (
+                    <div>
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <h4 className="text-sm font-semibold text-[#f5df9c]">{aiStory.title}</h4>
+                        {onPostChatMessage && aiStory.narrative && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onPostChatMessage({
+                                id: `ai_story_${Date.now()}`,
+                                kind: 'habsburg',
+                                eraId: era.id,
+                                kicker: 'AI Historian · Habsburgs & Republic',
+                                title: aiStory.title,
+                                body: aiStory.narrative,
+                                subnote: aiStory.takeaway || undefined,
+                              });
+                            }}
+                            className="inline-flex h-7 items-center gap-1 rounded border border-[#7fc7e3]/50 bg-[#7fc7e3]/10 px-2 text-[10.5px] font-medium text-[#7fc7e3] transition-colors hover:bg-[#7fc7e3]/20"
+                          >
+                            <MessageSquarePlus className="h-3 w-3" />
+                            <span>Add to Tour Chat</span>
+                          </button>
+                        )}
+                      </div>
+                      <p className="mt-1.5 whitespace-pre-line text-xs leading-relaxed text-[#f4f1ea]/86">
+                        {aiStory.narrative}
+                      </p>
+                      {aiStory.takeaway && (
+                        <p className="mt-2 border-t border-white/10 pt-1.5 text-[11px] font-medium text-[#d8b154]">
+                          Takeaway: {aiStory.takeaway}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
         {activeTab === 'story' && (
           <div className="grid grid-cols-1 gap-6 md:grid-cols-12">
             <div className="md:col-span-7">
